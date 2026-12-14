@@ -51,6 +51,7 @@ class GalleryViewModel(
 
     private var cachedAllAppCollections: List<SmartCollectionItem> = emptyList()
     private var cachedAllVisualCollections: List<SmartCollectionItem> = emptyList()
+    private var loadDataJob: Job? = null
     private var indexedFoldersJob: Job? = null
     private var clusterPhotosJob: Job? = null
     private var smartCollectionsJob: Job? = null
@@ -149,6 +150,18 @@ class GalleryViewModel(
                 _uiState.update { it.copy(activeFilterChips = chips) }
             }
         }
+
+        viewModelScope.launch {
+            preferencesDataSource.gridColumnCountFlow.collect { columns ->
+                _uiState.update { it.copy(gridColumnCount = columns) }
+            }
+        }
+
+        viewModelScope.launch {
+            preferencesDataSource.isDynamicDateLayoutFlow.collect { enabled ->
+                _uiState.update { it.copy(isDynamicDateLayoutEnabled = enabled) }
+            }
+        }
     }
 
     private fun observeIndexedFolders(photos: List<Photo>, chosenFolders: Set<String> = _uiState.value.chosenIndexFolders) {
@@ -192,6 +205,85 @@ class GalleryViewModel(
             is GalleryEvent.ChangeSortOrder -> {
                 _uiState.update { it.copy(sortOrder = event.newOrder) }
                 loadData()
+            }
+            is GalleryEvent.ChangeGridColumns -> {
+                val coerced = event.columns.coerceIn(3, 5)
+                if (_uiState.value.gridColumnCount != coerced) {
+                    preferencesDataSource.setGridColumnCount(coerced)
+                    _uiState.update { it.copy(gridColumnCount = coerced) }
+                }
+            }
+            is GalleryEvent.ToggleDynamicDateLayout -> {
+                preferencesDataSource.setDynamicDateLayout(event.enabled)
+                val currentSort = _uiState.value.sortOrder
+                val isDateSort = currentSort == com.jhendefr.pixelupia.domain.model.SortOrder.DATE_DESC ||
+                    currentSort == com.jhendefr.pixelupia.domain.model.SortOrder.DATE_ASC
+                if (event.enabled && !isDateSort) {
+                    _uiState.update {
+                        it.copy(
+                            isDynamicDateLayoutEnabled = true,
+                            sortOrder = com.jhendefr.pixelupia.domain.model.SortOrder.DATE_DESC
+                        )
+                    }
+                    loadData()
+                } else {
+                    _uiState.update { it.copy(isDynamicDateLayoutEnabled = event.enabled) }
+                }
+            }
+            is GalleryEvent.ToggleDateGroupSelection -> {
+                val currentSelection = _uiState.value.selectedPhotoIds.toMutableSet()
+                val allSelected = event.photoIds.isNotEmpty() && event.photoIds.all { currentSelection.contains(it) }
+                if (allSelected) {
+                    currentSelection.removeAll(event.photoIds.toSet())
+                } else {
+                    currentSelection.addAll(event.photoIds)
+                }
+                _uiState.update { it.copy(selectedPhotoIds = currentSelection) }
+            }
+            is GalleryEvent.ToggleCreateFromSelectionSheet -> {
+                _uiState.update { it.copy(showCreateFromSelectionSheet = event.show) }
+            }
+            is GalleryEvent.CreateManualMemoryFromSelection -> {
+                viewModelScope.launch {
+                    if (event.photoIds.isNotEmpty()) {
+                        val cover = resolveCoverUri(event.photoIds.first())
+                        val cleanTitle = event.title.trim().ifBlank { "Mi Recuerdo" }
+                        val newStory = com.jhendefr.pixelupia.data.local.room.MemoryStoryEntity(
+                            title = cleanTitle,
+                            subtitle = "${event.photoIds.size} fotos",
+                            coverUri = cover,
+                            photoIds = event.photoIds,
+                            storyType = "EVENT",
+                            isPinned = true,
+                            isManual = true
+                        )
+                        smartGalleryDao?.insertStory(newStory)
+                        _uiState.update {
+                            it.copy(
+                                showCreateFromSelectionSheet = false,
+                                selectedPhotoIds = emptySet(),
+                                userMessage = "Recuerdo '$cleanTitle' creado con ${event.photoIds.size} fotos"
+                            )
+                        }
+                    }
+                }
+            }
+            is GalleryEvent.AddSelectedPhotosToExistingStory -> {
+                viewModelScope.launch {
+                    val story = smartGalleryDao?.getStoryById(event.storyId) ?: return@launch
+                    val currentPhotos = story.photoIds.toMutableList()
+                    event.photoIds.forEach { if (!currentPhotos.contains(it)) currentPhotos.add(it) }
+                    val subtitle = "${currentPhotos.size} fotos destacadas"
+                    val cover = story.coverUri.ifBlank { resolveCoverUri(currentPhotos.first()) }
+                    smartGalleryDao.updateStoryPhotos(event.storyId, currentPhotos, subtitle, cover)
+                    _uiState.update {
+                        it.copy(
+                            showCreateFromSelectionSheet = false,
+                            selectedPhotoIds = emptySet(),
+                            userMessage = "${event.photoIds.size} fotos añadidas a '${story.title}'"
+                        )
+                    }
+                }
             }
             is GalleryEvent.SelectTab -> {
                 _uiState.update {
@@ -714,11 +806,24 @@ class GalleryViewModel(
             // Recuerdos Inteligentes (Smart Moments)
             is GalleryEvent.OpenStory -> {
                 viewModelScope.launch {
-                    val photos = smartGalleryDao?.getPhotosByIds(event.story.photoIds) ?: emptyList()
+                    val indexedPhotos = smartGalleryDao?.getPhotosByIds(event.story.photoIds) ?: emptyList()
+                    val indexedMap = indexedPhotos.associateBy { it.photoId }
+                    val galleryMap = _uiState.value.photos.associateBy { it.id }
+                    val resolvedPhotos = event.story.photoIds.mapNotNull { id ->
+                        indexedMap[id] ?: galleryMap[id]?.let { photo ->
+                            com.jhendefr.pixelupia.data.local.room.SmartPhotoEntity(
+                                photoId = photo.id,
+                                uri = photo.uri.toString(),
+                                name = photo.name,
+                                folderName = photo.folderName,
+                                dateAdded = photo.dateTaken
+                            )
+                        }
+                    }
                     _uiState.update {
                         it.copy(
                             activeStory = event.story,
-                            activeStoryPhotos = photos
+                            activeStoryPhotos = resolvedPhotos
                         )
                     }
                 }
@@ -837,8 +942,7 @@ class GalleryViewModel(
             is GalleryEvent.CreateManualStory -> {
                 viewModelScope.launch {
                     if (event.photoIds.isNotEmpty()) {
-                        val firstPhoto = smartGalleryDao?.getPhotoById(event.photoIds.first())
-                        val cover = firstPhoto?.uri ?: ""
+                        val cover = resolveCoverUri(event.photoIds.first())
                         val newStory = com.jhendefr.pixelupia.data.local.room.MemoryStoryEntity(
                             title = event.title.ifBlank { "Mi Recuerdo" },
                             subtitle = "${event.photoIds.size} fotos",
@@ -886,8 +990,15 @@ class GalleryViewModel(
         }
     }
 
+    private suspend fun resolveCoverUri(photoId: Long): String {
+        val fromSmartDb = smartGalleryDao?.getPhotoById(photoId)?.uri
+        if (!fromSmartDb.isNullOrBlank()) return fromSmartDb
+        return _uiState.value.photos.firstOrNull { it.id == photoId }?.uri?.toString().orEmpty()
+    }
+
     private fun loadData() {
-        viewModelScope.launch {
+        loadDataJob?.cancel()
+        loadDataJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
 
             combine(

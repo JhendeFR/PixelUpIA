@@ -48,6 +48,9 @@ data class GalleryUiState(
     val selectedTab: GalleryTab = GalleryTab.PHOTOS,
     val selectedAlbumName: String? = null,
     val sortOrder: SortOrder = SortOrder.DATE_DESC,
+    val gridColumnCount: Int = 3,
+    val isDynamicDateLayoutEnabled: Boolean = true,
+    val showCreateFromSelectionSheet: Boolean = false,
     val errorMessage: String? = null,
     val userMessage: String? = null,
     val selectedPhotoIds: Set<Long> = emptySet(),
@@ -79,6 +82,12 @@ data class GalleryUiState(
 
 sealed interface GalleryEvent {
     data class ChangeSortOrder(val newOrder: SortOrder) : GalleryEvent
+    data class ChangeGridColumns(val columns: Int) : GalleryEvent
+    data class ToggleDynamicDateLayout(val enabled: Boolean) : GalleryEvent
+    data class ToggleDateGroupSelection(val photoIds: List<Long>) : GalleryEvent
+    data class ToggleCreateFromSelectionSheet(val show: Boolean) : GalleryEvent
+    data class CreateManualMemoryFromSelection(val title: String, val photoIds: List<Long>) : GalleryEvent
+    data class AddSelectedPhotosToExistingStory(val storyId: Long, val photoIds: List<Long>) : GalleryEvent
     data class SelectTab(val tab: GalleryTab) : GalleryEvent
     data class SelectAlbum(val albumName: String?) : GalleryEvent
     data class SelectIndexedFolder(val folderName: String?) : GalleryEvent

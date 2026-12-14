@@ -13,6 +13,8 @@ class SmartGalleryPreferencesDataSource(context: Context) {
     private val keyChosenFolders = "chosen_index_folder_names"
     private val keyShowIndexedCount = "show_indexed_count_toggle"
     private val keyFilterChips = "custom_filter_chips_list"
+    private val keyGridColumnCount = "gallery_grid_column_count"
+    private val keyDynamicDateLayout = "gallery_dynamic_date_layout"
 
     private val defaultFilterChips = listOf("Lugares", "Documentos", "Ropa", "Eventos", "Pagos", "Mascotas", "Codigos QR")
 
@@ -27,6 +29,12 @@ class SmartGalleryPreferencesDataSource(context: Context) {
 
     private val _activeFilterChipsFlow = MutableStateFlow(loadActiveFilterChips())
     val activeFilterChipsFlow: Flow<List<String>> = _activeFilterChipsFlow.asStateFlow()
+
+    private val _gridColumnCountFlow = MutableStateFlow(loadGridColumnCount())
+    val gridColumnCountFlow: Flow<Int> = _gridColumnCountFlow.asStateFlow()
+
+    private val _isDynamicDateLayoutFlow = MutableStateFlow(loadDynamicDateLayout())
+    val isDynamicDateLayoutFlow: Flow<Boolean> = _isDynamicDateLayoutFlow.asStateFlow()
 
     private fun loadHiddenCollections(): Set<String> {
         return prefs.getStringSet(keyHiddenCollections, emptySet()) ?: emptySet()
@@ -102,5 +110,24 @@ class SmartGalleryPreferencesDataSource(context: Context) {
         prefs.edit().putBoolean(keyShowIndexedCount, newValue).apply()
         _showIndexedCountFlow.value = newValue
         return newValue
+    }
+
+    private fun loadGridColumnCount(): Int {
+        return prefs.getInt(keyGridColumnCount, 3).coerceIn(3, 5)
+    }
+
+    fun setGridColumnCount(columns: Int) {
+        val coerced = columns.coerceIn(3, 5)
+        prefs.edit().putInt(keyGridColumnCount, coerced).apply()
+        _gridColumnCountFlow.value = coerced
+    }
+
+    private fun loadDynamicDateLayout(): Boolean {
+        return prefs.getBoolean(keyDynamicDateLayout, true)
+    }
+
+    fun setDynamicDateLayout(enabled: Boolean) {
+        prefs.edit().putBoolean(keyDynamicDateLayout, enabled).apply()
+        _isDynamicDateLayoutFlow.value = enabled
     }
 }

@@ -10,31 +10,113 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.*
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
-import androidx.compose.material.icons.automirrored.filled.Sort
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.FileCopy
+import androidx.compose.material.icons.filled.FolderDelete
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.LayersClear
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PersonRemove
+import androidx.compose.material.icons.filled.Photo
+import androidx.compose.material.icons.filled.PhotoAlbum
+import androidx.compose.material.icons.filled.Portrait
+import androidx.compose.material.icons.filled.SearchOff
+import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SortByAlpha
+import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.outlined.AddToPhotos
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Photo
+import androidx.compose.material.icons.outlined.PhotoAlbum
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -45,6 +127,9 @@ import com.jhendefr.pixelupia.domain.model.Photo
 import com.jhendefr.pixelupia.domain.model.SortOrder
 import com.jhendefr.pixelupia.ui.common.ConfirmDeleteDialog
 import com.jhendefr.pixelupia.ui.common.FolderPickerDialog
+import com.jhendefr.pixelupia.ui.gallery.components.CreateFromSelectionSheet
+import com.jhendefr.pixelupia.ui.gallery.components.DynamicPhotoTimeline
+import com.jhendefr.pixelupia.ui.gallery.components.GalleryOptionsMenu
 import com.jhendefr.pixelupia.ui.theme.PixelUpIAMotion
 import java.util.ArrayList
 
@@ -58,7 +143,8 @@ fun GalleryScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
-    var showSortMenu by remember { mutableStateOf(false) }
+    var showOptionsMenu by remember { mutableStateOf(false) }
+    val photosTimelineState = rememberLazyListState()
 
     // Manejo de retroceso nativo de Android
     BackHandler(enabled = uiState.isSelectionMode) {
@@ -136,7 +222,7 @@ fun GalleryScreen(
         }
     }
 
-    // Dialogos de Gestion
+    // Dialogos de gestion por lotes
     if (uiState.showDeleteConfirm) {
         ConfirmDeleteDialog(
             count = uiState.selectedPhotoIds.size,
@@ -163,6 +249,23 @@ fun GalleryScreen(
         )
     }
 
+    // Hoja inferior Material 3 para crear recuerdo manual o guardar en album desde seleccion multiple
+    if (uiState.showCreateFromSelectionSheet && uiState.selectedPhotoIds.isNotEmpty()) {
+        CreateFromSelectionSheet(
+            selectedPhotos = uiState.selectedPhotos,
+            existingStories = uiState.memoryStories,
+            onCreateManualMemory = { title, ids ->
+                viewModel.onEvent(GalleryEvent.CreateManualMemoryFromSelection(title, ids))
+            },
+            onAddToExistingMemory = { storyId, ids ->
+                viewModel.onEvent(GalleryEvent.AddSelectedPhotosToExistingStory(storyId, ids))
+            },
+            onMoveToAlbum = { viewModel.onEvent(GalleryEvent.RequestMoveSelected) },
+            onCopyToAlbum = { viewModel.onEvent(GalleryEvent.RequestCopySelected) },
+            onDismiss = { viewModel.onEvent(GalleryEvent.ToggleCreateFromSelectionSheet(false)) }
+        )
+    }
+
     // Visor de Historias / Recuerdos Inteligentes a Pantalla Completa
     val currentActiveStory = uiState.activeStory
     if (currentActiveStory != null && uiState.activeStoryPhotos.isNotEmpty()) {
@@ -178,7 +281,7 @@ fun GalleryScreen(
         )
     }
 
-    // Dialogos de Gestion de Recuerdos
+    // Dialogos de gestion de recuerdos
     val storyToEdit = uiState.storyToEditName
     if (storyToEdit != null) {
         com.jhendefr.pixelupia.ui.gallery.components.EditStoryNameDialog(
@@ -232,11 +335,16 @@ fun GalleryScreen(
         )
     }
 
-
-
     Scaffold(
         containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .padding(bottom = 86.dp)
+            )
+        },
         topBar = {
             AnimatedContent(
                 targetState = uiState.isSelectionMode,
@@ -251,12 +359,15 @@ fun GalleryScreen(
                 label = "TopBarAnimation"
             ) { isSelection ->
                 if (isSelection) {
+                    val selectedCount = uiState.selectedPhotoIds.size
                     TopAppBar(
                         title = {
                             Text(
-                                text = "${uiState.selectedPhotoIds.size} seleccionadas",
+                                text = if (selectedCount == 1) "1 seleccionada" else "$selectedCount seleccionadas",
                                 style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         },
                         navigationIcon = {
@@ -264,7 +375,7 @@ fun GalleryScreen(
                                 onClick = { viewModel.onEvent(GalleryEvent.ClearSelection) },
                                 modifier = Modifier.minimumInteractiveComponentSize()
                             ) {
-                                Icon(Icons.Default.Close, contentDescription = "Cancelar seleccion")
+                                Icon(Icons.Default.Close, contentDescription = "Cancelar selección")
                             }
                         },
                         actions = {
@@ -288,7 +399,7 @@ fun GalleryScreen(
                             Text(
                                 text = when (uiState.selectedTab) {
                                     GalleryTab.PHOTOS -> "PixelUp IA"
-                                    GalleryTab.ALBUMS -> "Albumes"
+                                    GalleryTab.ALBUMS -> "Álbumes"
                                     GalleryTab.SMART_AI -> "SnapVault IA"
                                 },
                                 style = MaterialTheme.typography.titleLarge,
@@ -297,21 +408,34 @@ fun GalleryScreen(
                         },
                         actions = {
                             if (uiState.selectedTab != GalleryTab.SMART_AI) {
-                                IconButton(
-                                    onClick = { showSortMenu = true },
-                                    modifier = Modifier.minimumInteractiveComponentSize()
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.Sort,
-                                        contentDescription = "Ordenar"
+                                Box {
+                                    IconButton(
+                                        onClick = { showOptionsMenu = true },
+                                        modifier = Modifier.minimumInteractiveComponentSize()
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.MoreVert,
+                                            contentDescription = "Opciones de vista y orden"
+                                        )
+                                    }
+                                    GalleryOptionsMenu(
+                                        expanded = showOptionsMenu,
+                                        showLayoutOptions = uiState.selectedTab == GalleryTab.PHOTOS,
+                                        isDynamicDateLayoutEnabled = uiState.isDynamicDateLayoutEnabled,
+                                        gridColumnCount = uiState.gridColumnCount,
+                                        currentOrder = uiState.sortOrder,
+                                        onDismiss = { showOptionsMenu = false },
+                                        onToggleDynamicDateLayout = {
+                                            viewModel.onEvent(GalleryEvent.ToggleDynamicDateLayout(it))
+                                        },
+                                        onChangeGridColumns = {
+                                            viewModel.onEvent(GalleryEvent.ChangeGridColumns(it))
+                                        },
+                                        onSortChange = {
+                                            viewModel.onEvent(GalleryEvent.ChangeSortOrder(it))
+                                        }
                                     )
                                 }
-                                SortMenu(
-                                    expanded = showSortMenu,
-                                    currentOrder = uiState.sortOrder,
-                                    onDismiss = { showSortMenu = false },
-                                    onSortChange = { viewModel.onEvent(GalleryEvent.ChangeSortOrder(it)) }
-                                )
                             }
                         },
                         colors = TopAppBarDefaults.topAppBarColors(
@@ -329,50 +453,9 @@ fun GalleryScreen(
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 if (!hasPermission) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Surface(
-                            modifier = Modifier.padding(24.dp),
-                            shape = MaterialTheme.shapes.extraLarge,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(24.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Image,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(64.dp),
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                                Spacer(modifier = Modifier.height(16.dp))
-                                Text(
-                                    text = "Permiso requerido",
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Text(
-                                    text = "PixelUp IA necesita acceso a tus fotos para organizarlas y visualizarlas.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Spacer(modifier = Modifier.height(20.dp))
-                                Button(
-                                    onClick = { permissionLauncher.launch(permission) },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(56.dp),
-                                    shape = MaterialTheme.shapes.medium
-                                ) {
-                                    Text("Conceder Permiso", style = MaterialTheme.typography.labelLarge)
-                                }
-                            }
-                        }
-                    }
+                    PermissionRequiredCard(
+                        onRequestPermission = { permissionLauncher.launch(permission) }
+                    )
                 } else if (uiState.isLoading) {
                     Box(
                         modifier = Modifier.fillMaxSize(),
@@ -384,43 +467,29 @@ fun GalleryScreen(
                         )
                     }
                 } else if (uiState.errorMessage != null) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Surface(
-                            shape = MaterialTheme.shapes.large,
-                            color = MaterialTheme.colorScheme.errorContainer,
-                            modifier = Modifier.padding(24.dp)
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(20.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Text(
-                                    text = uiState.errorMessage ?: "Error desconocido",
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                    style = MaterialTheme.typography.bodyMedium
-                                )
-                                Spacer(modifier = Modifier.height(12.dp))
-                                Button(onClick = { viewModel.onEvent(GalleryEvent.Refresh) }) {
-                                    Text("Reintentar")
-                                }
-                            }
-                        }
-                    }
+                    ErrorRetryCard(
+                        message = uiState.errorMessage ?: "Error desconocido",
+                        onRetry = { viewModel.onEvent(GalleryEvent.Refresh) }
+                    )
                 } else {
-                    // Contenido segun la pestana seleccionada
                     when (uiState.selectedTab) {
                         GalleryTab.PHOTOS -> {
-                            PhotoGrid(
+                            DynamicPhotoTimeline(
                                 photos = uiState.photos,
+                                sortOrder = uiState.sortOrder,
+                                columns = uiState.gridColumnCount,
+                                isDynamicDateLayoutEnabled = uiState.isDynamicDateLayoutEnabled,
                                 selectedIds = uiState.selectedPhotoIds,
                                 isSelectionMode = uiState.isSelectionMode,
                                 onPhotoClick = { photo -> onPhotoClick(photo, false, null) },
-                                onToggleSelection = { viewModel.onEvent(GalleryEvent.TogglePhotoSelection(it)) }
+                                onToggleSelection = { viewModel.onEvent(GalleryEvent.TogglePhotoSelection(it)) },
+                                onToggleDateGroupSelection = { ids ->
+                                    viewModel.onEvent(GalleryEvent.ToggleDateGroupSelection(ids))
+                                },
+                                onColumnsChanged = { cols ->
+                                    viewModel.onEvent(GalleryEvent.ChangeGridColumns(cols))
+                                },
+                                listState = photosTimelineState
                             )
                         }
                         GalleryTab.ALBUMS -> {
@@ -523,221 +592,427 @@ fun GalleryScreen(
                 },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 24.dp)
+                    .padding(bottom = 18.dp)
                     .navigationBarsPadding(),
                 label = "FloatingBottomBarTransition"
             ) { isSelection ->
                 if (isSelection) {
-                    // Barra de Acciones por Lote
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        tonalElevation = 6.dp,
-                        shadowElevation = 8.dp,
-                        modifier = Modifier.padding(horizontal = 16.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (uiState.selectedTab == GalleryTab.SMART_AI && uiState.selectedFaceCluster != null) {
-                                val currentCluster = uiState.selectedFaceCluster
-                                IconButton(
-                                    onClick = {
-                                        val clusterId = currentCluster?.id ?: return@IconButton
-                                        uiState.selectedPhotoIds.forEach { photoId ->
-                                            viewModel.onEvent(GalleryEvent.RemovePhotoFromFaceCluster(clusterId, photoId))
-                                        }
-                                        viewModel.onEvent(GalleryEvent.ClearSelection)
-                                    },
-                                    modifier = Modifier.minimumInteractiveComponentSize()
-                                ) {
-                                    Icon(
-                                        Icons.Default.PersonRemove,
-                                        contentDescription = "Quitar del grupo",
-                                        tint = MaterialTheme.colorScheme.error
-                                    )
-                                }
+                    BatchSelectionFloatingToolbar(
+                        uiState = uiState,
+                        onShare = { sharePhotos(context, uiState.selectedPhotos) },
+                        onOpenCreateSheet = {
+                            viewModel.onEvent(GalleryEvent.ToggleCreateFromSelectionSheet(true))
+                        },
+                        onRequestMove = { viewModel.onEvent(GalleryEvent.RequestMoveSelected) },
+                        onRequestCopy = { viewModel.onEvent(GalleryEvent.RequestCopySelected) },
+                        onRequestDelete = { viewModel.onEvent(GalleryEvent.RequestDeleteSelected) },
+                        onEvent = viewModel::onEvent
+                    )
+                } else {
+                    FloatingNavigationDock(
+                        selectedTab = uiState.selectedTab,
+                        onSelectTab = { viewModel.onEvent(GalleryEvent.SelectTab(it)) }
+                    )
+                }
+            }
+        }
+    }
+}
 
-                                if (uiState.selectedPhotoIds.size == 1) {
-                                    IconButton(
-                                        onClick = {
-                                            val clusterId = currentCluster?.id ?: return@IconButton
-                                            val photo = uiState.selectedPhotos.firstOrNull()
-                                            if (photo != null) {
-                                                viewModel.onEvent(GalleryEvent.SetClusterCover(clusterId, photo))
-                                            }
-                                            viewModel.onEvent(GalleryEvent.ClearSelection)
-                                        },
-                                        modifier = Modifier.minimumInteractiveComponentSize()
-                                    ) {
-                                        Icon(
-                                            Icons.Default.Portrait,
-                                            contentDescription = "Elegir como portada",
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                }
+@Composable
+private fun FloatingNavigationDock(
+    selectedTab: GalleryTab,
+    onSelectTab: (GalleryTab) -> Unit
+) {
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+        tonalElevation = 6.dp,
+        shadowElevation = 10.dp,
+        modifier = Modifier.padding(horizontal = 16.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FloatingNavItem(
+                icon = if (selectedTab == GalleryTab.PHOTOS) Icons.Filled.Photo else Icons.Outlined.Photo,
+                label = "Fotos",
+                isSelected = selectedTab == GalleryTab.PHOTOS,
+                onClick = { onSelectTab(GalleryTab.PHOTOS) }
+            )
+            FloatingNavItem(
+                icon = if (selectedTab == GalleryTab.ALBUMS) Icons.Filled.PhotoAlbum else Icons.Outlined.PhotoAlbum,
+                label = "Álbumes",
+                isSelected = selectedTab == GalleryTab.ALBUMS,
+                onClick = { onSelectTab(GalleryTab.ALBUMS) }
+            )
+            FloatingNavItem(
+                icon = if (selectedTab == GalleryTab.SMART_AI) Icons.Filled.AutoAwesome else Icons.Outlined.AutoAwesome,
+                label = "IA SnapVault",
+                isSelected = selectedTab == GalleryTab.SMART_AI,
+                onClick = { onSelectTab(GalleryTab.SMART_AI) }
+            )
+        }
+    }
+}
 
-                                IconButton(
-                                    onClick = {
-                                        sharePhotos(context, uiState.selectedPhotos)
-                                    },
-                                    modifier = Modifier.minimumInteractiveComponentSize()
-                                ) {
-                                    Icon(
-                                        Icons.Default.Share,
-                                        contentDescription = "Compartir",
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-
-                                IconButton(
-                                    onClick = { viewModel.onEvent(GalleryEvent.RequestDeleteSelected) },
-                                    modifier = Modifier.minimumInteractiveComponentSize()
-                                ) {
-                                    Icon(
-                                        Icons.Default.Delete,
-                                        contentDescription = "Eliminar",
-                                        tint = MaterialTheme.colorScheme.error
-                                    )
-                                }
-                            } else {
-                                IconButton(
-                                    onClick = { viewModel.onEvent(GalleryEvent.RequestMoveSelected) },
-                                    modifier = Modifier.minimumInteractiveComponentSize()
-                                ) {
-                                    Icon(
-                                        Icons.AutoMirrored.Filled.DriveFileMove,
-                                        contentDescription = "Mover",
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { viewModel.onEvent(GalleryEvent.RequestCopySelected) },
-                                    modifier = Modifier.minimumInteractiveComponentSize()
-                                ) {
-                                    Icon(
-                                        Icons.Default.FileCopy,
-                                        contentDescription = "Copiar",
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                                IconButton(
-                                    onClick = {
-                                        sharePhotos(context, uiState.selectedPhotos)
-                                    },
-                                    modifier = Modifier.minimumInteractiveComponentSize()
-                                ) {
-                                    Icon(
-                                        Icons.Default.Share,
-                                        contentDescription = "Compartir",
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-
-                                // Boton contextual en modo IA: Quitar del album, Banear de busqueda o Desindexar
-                                if (uiState.selectedTab == GalleryTab.SMART_AI) {
-                                    if (uiState.selectedSmartCollection != null) {
-                                        IconButton(
-                                            onClick = {
-                                                val col = uiState.selectedSmartCollection ?: return@IconButton
-                                                viewModel.onEvent(
-                                                    GalleryEvent.RemovePhotosFromSmartCollection(
-                                                        collection = col,
-                                                        photoIds = uiState.selectedPhotoIds.toList()
-                                                    )
-                                                )
-                                                viewModel.onEvent(GalleryEvent.ClearSelection)
-                                            },
-                                            modifier = Modifier.minimumInteractiveComponentSize()
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.FolderDelete,
-                                                contentDescription = "Quitar del album",
-                                                tint = MaterialTheme.colorScheme.error
-                                            )
-                                        }
-                                    } else if (uiState.smartSearchQuery.isNotBlank()) {
-                                        IconButton(
-                                            onClick = {
-                                                viewModel.onEvent(GalleryEvent.BanSelectedPhotosFromSearch)
-                                            },
-                                            modifier = Modifier.minimumInteractiveComponentSize()
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.SearchOff,
-                                                contentDescription = "Banear de esta búsqueda",
-                                                tint = MaterialTheme.colorScheme.error
-                                            )
-                                        }
-                                    } else {
-                                        IconButton(
-                                            onClick = {
-                                                uiState.selectedPhotoIds.forEach { id ->
-                                                    viewModel.onEvent(GalleryEvent.UnindexPhoto(id))
-                                                }
-                                                viewModel.onEvent(GalleryEvent.ClearSelection)
-                                            },
-                                            modifier = Modifier.minimumInteractiveComponentSize()
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.LayersClear,
-                                                contentDescription = "Desindexar",
-                                                tint = MaterialTheme.colorScheme.secondary
-                                            )
-                                        }
-                                    }
-                                }
-
-                                IconButton(
-                                    onClick = { viewModel.onEvent(GalleryEvent.RequestDeleteSelected) },
-                                    modifier = Modifier.minimumInteractiveComponentSize()
-                                ) {
-                                    Icon(
-                                        Icons.Default.Delete,
-                                        contentDescription = "Eliminar",
-                                        tint = MaterialTheme.colorScheme.error
-                                    )
-                                }
-                            }
+@Composable
+private fun BatchSelectionFloatingToolbar(
+    uiState: GalleryUiState,
+    onShare: () -> Unit,
+    onOpenCreateSheet: () -> Unit,
+    onRequestMove: () -> Unit,
+    onRequestCopy: () -> Unit,
+    onRequestDelete: () -> Unit,
+    onEvent: (GalleryEvent) -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(28.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.97f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+        tonalElevation = 6.dp,
+        shadowElevation = 10.dp,
+        modifier = Modifier.padding(horizontal = 16.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (uiState.selectedTab == GalleryTab.SMART_AI && uiState.selectedFaceCluster != null) {
+                val currentCluster = uiState.selectedFaceCluster
+                IconButton(
+                    onClick = {
+                        val clusterId = currentCluster.id
+                        uiState.selectedPhotoIds.forEach { photoId ->
+                            onEvent(GalleryEvent.RemovePhotoFromFaceCluster(clusterId, photoId))
                         }
+                        onEvent(GalleryEvent.ClearSelection)
+                    },
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Icon(
+                        Icons.Default.PersonRemove,
+                        contentDescription = "Quitar del grupo",
+                        tint = MaterialTheme.colorScheme.error
+                    )
+                }
+
+                if (uiState.selectedPhotoIds.size == 1) {
+                    IconButton(
+                        onClick = {
+                            val photo = uiState.selectedPhotos.firstOrNull()
+                            if (photo != null) {
+                                onEvent(GalleryEvent.SetClusterCover(currentCluster.id, photo))
+                            }
+                            onEvent(GalleryEvent.ClearSelection)
+                        },
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
+                        Icon(
+                            Icons.Default.Portrait,
+                            contentDescription = "Elegir como portada",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = onShare,
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Icon(
+                        Icons.Default.Share,
+                        contentDescription = "Compartir",
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+
+                DestructiveBatchIconButton(
+                    icon = Icons.Outlined.Delete,
+                    contentDescription = "Eliminar",
+                    onClick = onRequestDelete
+                )
+            } else if (uiState.selectedTab == GalleryTab.SMART_AI) {
+                IconButton(
+                    onClick = onOpenCreateSheet,
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Icon(
+                        Icons.Outlined.AddToPhotos,
+                        contentDescription = "Crear recuerdo o álbum",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+                IconButton(
+                    onClick = onRequestMove,
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.DriveFileMove,
+                        contentDescription = "Mover",
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                IconButton(
+                    onClick = onRequestCopy,
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Icon(
+                        Icons.Default.FileCopy,
+                        contentDescription = "Copiar",
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                IconButton(
+                    onClick = onShare,
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Icon(
+                        Icons.Default.Share,
+                        contentDescription = "Compartir",
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+
+                if (uiState.selectedSmartCollection != null) {
+                    val col = uiState.selectedSmartCollection
+                    IconButton(
+                        onClick = {
+                            onEvent(
+                                GalleryEvent.RemovePhotosFromSmartCollection(
+                                    collection = col,
+                                    photoIds = uiState.selectedPhotoIds.toList()
+                                )
+                            )
+                            onEvent(GalleryEvent.ClearSelection)
+                        },
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.FolderDelete,
+                            contentDescription = "Quitar del álbum",
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                    }
+                } else if (uiState.smartSearchQuery.isNotBlank()) {
+                    IconButton(
+                        onClick = { onEvent(GalleryEvent.BanSelectedPhotosFromSearch) },
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.SearchOff,
+                            contentDescription = "Banear de esta búsqueda",
+                            tint = MaterialTheme.colorScheme.error
+                        )
                     }
                 } else {
-                    // Barra de Navegación Flotante Estilo Píldora
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        tonalElevation = 6.dp,
-                        shadowElevation = 10.dp,
-                        modifier = Modifier.padding(horizontal = 16.dp)
+                    IconButton(
+                        onClick = {
+                            uiState.selectedPhotoIds.forEach { id ->
+                                onEvent(GalleryEvent.UnindexPhoto(id))
+                            }
+                            onEvent(GalleryEvent.ClearSelection)
+                        },
+                        modifier = Modifier.minimumInteractiveComponentSize()
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            FloatingNavItem(
-                                icon = Icons.Default.Photo,
-                                label = "Fotos",
-                                isSelected = uiState.selectedTab == GalleryTab.PHOTOS,
-                                onClick = { viewModel.onEvent(GalleryEvent.SelectTab(GalleryTab.PHOTOS)) }
-                            )
-                            FloatingNavItem(
-                                icon = Icons.Default.PhotoAlbum,
-                                label = "Albumes",
-                                isSelected = uiState.selectedTab == GalleryTab.ALBUMS,
-                                onClick = { viewModel.onEvent(GalleryEvent.SelectTab(GalleryTab.ALBUMS)) }
-                            )
-                            FloatingNavItem(
-                                icon = Icons.Default.AutoAwesome,
-                                label = "IA SnapVault",
-                                isSelected = uiState.selectedTab == GalleryTab.SMART_AI,
-                                onClick = { viewModel.onEvent(GalleryEvent.SelectTab(GalleryTab.SMART_AI)) }
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Default.LayersClear,
+                            contentDescription = "Desindexar",
+                            tint = MaterialTheme.colorScheme.secondary
+                        )
                     }
+                }
+
+                DestructiveBatchIconButton(
+                    icon = Icons.Outlined.Delete,
+                    contentDescription = "Eliminar",
+                    onClick = onRequestDelete
+                )
+            } else {
+                // Acciones por lotes principales de la pantalla Fotos
+                LabeledBatchAction(
+                    icon = Icons.Outlined.Share,
+                    label = "Compartir",
+                    onClick = onShare
+                )
+                LabeledBatchAction(
+                    icon = Icons.Outlined.AddToPhotos,
+                    label = "Crear",
+                    highlighted = true,
+                    onClick = onOpenCreateSheet
+                )
+                LabeledBatchAction(
+                    icon = Icons.AutoMirrored.Outlined.DriveFileMove,
+                    label = "Mover",
+                    onClick = onRequestMove
+                )
+                LabeledBatchAction(
+                    icon = Icons.Outlined.Delete,
+                    label = "Eliminar",
+                    destructive = true,
+                    onClick = onRequestDelete
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LabeledBatchAction(
+    icon: ImageVector,
+    label: String,
+    highlighted: Boolean = false,
+    destructive: Boolean = false,
+    onClick: () -> Unit
+) {
+    val containerColor = when {
+        destructive -> MaterialTheme.colorScheme.errorContainer
+        highlighted -> MaterialTheme.colorScheme.primaryContainer
+        else -> Color.Transparent
+    }
+    val contentColor = when {
+        destructive -> MaterialTheme.colorScheme.onErrorContainer
+        highlighted -> MaterialTheme.colorScheme.onPrimaryContainer
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = containerColor,
+        contentColor = contentColor,
+        modifier = Modifier
+            .clip(RoundedCornerShape(20.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = if (highlighted || destructive) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun DestructiveBatchIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onClick)
+    ) {
+        Box(
+            modifier = Modifier.size(40.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun PermissionRequiredCard(onRequestPermission: () -> Unit) {
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            modifier = Modifier.padding(24.dp),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Image,
+                    contentDescription = null,
+                    modifier = Modifier.size(64.dp),
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+                Text(
+                    text = "Permiso requerido",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "PixelUp IA necesita acceso a tus fotos para organizarlas y visualizarlas.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(20.dp))
+                Button(
+                    onClick = onRequestPermission,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Text("Conceder Permiso", style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ErrorRetryCard(
+    message: String,
+    onRetry: () -> Unit
+) {
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.errorContainer,
+            modifier = Modifier.padding(24.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = message,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Button(onClick = onRetry) {
+                    Text("Reintentar")
                 }
             }
         }
@@ -751,18 +1026,27 @@ fun FloatingNavItem(
     isSelected: Boolean,
     onClick: () -> Unit
 ) {
-    val backgroundColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
-    val contentColor = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+    val backgroundColor by animateColorAsState(
+        targetValue = if (isSelected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+        animationSpec = PixelUpIAMotion.effectsColorSpring,
+        label = "navItemBg"
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (isSelected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = PixelUpIAMotion.effectsColorSpring,
+        label = "navItemContent"
+    )
 
     Surface(
         shape = CircleShape,
         color = backgroundColor,
         modifier = Modifier
             .clip(CircleShape)
-            .clickable(onClick = onClick)
+            .semantics { selected = isSelected }
+            .clickable(role = Role.Tab, onClick = onClick)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
@@ -781,9 +1065,10 @@ fun FloatingNavItem(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = label,
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
-                        color = contentColor
+                        color = contentColor,
+                        maxLines = 1
                     )
                 }
             }
@@ -811,48 +1096,82 @@ fun PhotoGrid(
         return
     }
 
+    val haptic = LocalHapticFeedback.current
+
     LazyVerticalGrid(
         columns = GridCells.Adaptive(minSize = 110.dp),
-        contentPadding = PaddingValues(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 80.dp),
+        contentPadding = PaddingValues(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 96.dp),
         modifier = Modifier.fillMaxSize()
     ) {
         items(photos, key = { it.id }) { photo ->
             val isSelected = selectedIds.contains(photo.id)
+            val tileScale by animateFloatAsState(
+                targetValue = if (isSelected) 0.87f else 1f,
+                animationSpec = PixelUpIAMotion.spatialFloatSpring,
+                label = "gridSelectionScale"
+            )
 
             Box(
                 modifier = Modifier
-                    .padding(3.dp)
+                    .padding(2.dp)
                     .aspectRatio(1f)
-                    .clip(MaterialTheme.shapes.medium)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .semantics { selected = isSelected }
                     .combinedClickable(
+                        role = Role.Image,
                         onClick = {
                             if (isSelectionMode) onToggleSelection(photo.id)
                             else onPhotoClick(photo)
                         },
-                        onLongClick = { onToggleSelection(photo.id) }
+                        onLongClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onToggleSelection(photo.id)
+                        }
                     )
             ) {
                 AsyncImage(
                     model = photo.uri,
                     contentDescription = photo.name,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .scale(tileScale)
+                        .clip(RoundedCornerShape(if (isSelected) 12.dp else 8.dp))
                 )
 
                 if (isSelected) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(Color.Black.copy(alpha = 0.45f))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
                     )
-                    Icon(
-                        imageVector = Icons.Default.CheckCircle,
-                        contentDescription = "Seleccionada",
-                        tint = MaterialTheme.colorScheme.primary,
+                    Box(
                         modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(8.dp)
-                            .size(28.dp)
+                            .align(Alignment.TopStart)
+                            .padding(6.dp)
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary)
+                            .border(1.5.dp, MaterialTheme.colorScheme.surfaceContainerLowest, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = "Seleccionada",
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                } else if (isSelectionMode) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(6.dp)
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.25f))
+                            .border(1.5.dp, Color.White.copy(alpha = 0.9f), CircleShape)
                     )
                 }
             }
@@ -868,7 +1187,7 @@ fun AlbumGrid(
     if (albums.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text(
-                text = "No hay albumes creados",
+                text = "No hay álbumes creados",
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -877,8 +1196,8 @@ fun AlbumGrid(
     }
 
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = 150.dp),
-        contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 80.dp),
+        columns = GridCells.Adaptive(minSize = 156.dp),
+        contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 96.dp),
         modifier = Modifier.fillMaxSize()
     ) {
         items(albums, key = { it.name }) { album ->
@@ -886,7 +1205,7 @@ fun AlbumGrid(
                 modifier = Modifier
                     .padding(6.dp)
                     .fillMaxWidth(),
-                shape = MaterialTheme.shapes.large,
+                shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainer
                 ),
@@ -906,10 +1225,10 @@ fun AlbumGrid(
                         )
                         Surface(
                             shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f),
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.88f),
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .padding(6.dp)
+                                .padding(8.dp)
                         ) {
                             Text(
                                 text = "${album.photoCount}",
@@ -926,7 +1245,7 @@ fun AlbumGrid(
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                     )
                 }
             }
