@@ -1,14 +1,17 @@
 package com.jhendefr.pixelupia.ui.editor
 
 import android.graphics.Bitmap
+import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Typeface
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
@@ -17,22 +20,32 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ZoomOutMap
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -44,9 +57,12 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -58,6 +74,9 @@ import com.jhendefr.pixelupia.domain.model.DrawingStroke
 import com.jhendefr.pixelupia.domain.model.EditState
 import com.jhendefr.pixelupia.domain.model.NormalizedPoint
 import com.jhendefr.pixelupia.domain.model.TextOverlayItem
+import com.jhendefr.pixelupia.ui.theme.PixelUpIAMotion
+import kotlinx.coroutines.launch
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.hypot
 
@@ -85,103 +104,242 @@ fun EditorPreviewCanvas(
 ) {
     val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
     val density = LocalDensity.current
+    val coroutineScope = rememberCoroutineScope()
+    val primaryHighlightArgb = MaterialTheme.colorScheme.primary.toArgb()
 
     val latestState by rememberUpdatedState(editState)
     val latestBrushColor by rememberUpdatedState(brushColorArgb)
     val latestBrushWidth by rememberUpdatedState(brushWidthFraction)
     val latestSelectedTextId by rememberUpdatedState(selectedTextId)
+    val latestActiveTool by rememberUpdatedState(activeTool)
 
     val activePoints = remember { mutableStateListOf<NormalizedPoint>() }
+
+    // Zoom interactivo con pinch-to-zoom dentro del editor (1x .. 4x)
+    val editorZoom = remember(bitmap) { Animatable(1f) }
+    val editorPanX = remember(bitmap) { Animatable(0f) }
+    val editorPanY = remember(bitmap) { Animatable(0f) }
+
+    // Al cambiar entre Geometria (foto completa) y otras herramientas (foco en recorte), restablecer zoom suavemente
+    LaunchedEffect(activeTool) {
+        if (editorZoom.value > 1.02f) {
+            launch { editorZoom.animateTo(1f, PixelUpIAMotion.spatialFloatSpring) }
+            launch { editorPanX.animateTo(0f, PixelUpIAMotion.spatialFloatSpring) }
+            launch { editorPanY.animateTo(0f, PixelUpIAMotion.spatialFloatSpring) }
+        }
+    }
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(Color(0xFF0E0E12))
+            .clipToBounds()
+            .pointerInput(Unit) {
+                // Pinch-to-zoom con 2 dedos en pass Initial para funcionar sobre cualquier herramienta sin conflicto
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    var singleFingerPanStarted = false
+                    var totalDx = 0f
+                    var totalDy = 0f
+                    val slopPx = with(density) { 10.dp.toPx() }
+
+                    while (true) {
+                        val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                        val pressed = event.changes.filter { it.pressed }
+                        if (pressed.isEmpty()) break
+
+                        if (pressed.size >= 2) {
+                            val zoom = event.calculateZoom()
+                            val pan = event.calculatePan()
+                            event.changes.forEach { it.consume() }
+                            if (zoom != 1f || pan != Offset.Zero) {
+                                coroutineScope.launch {
+                                    val nextZoom = (editorZoom.value * zoom).coerceIn(1f, 4f)
+                                    val maxPanX = (size.width * (nextZoom - 1f)).coerceAtLeast(0f) / 2f
+                                    val maxPanY = (size.height * (nextZoom - 1f)).coerceAtLeast(0f) / 2f
+                                    editorZoom.snapTo(nextZoom)
+                                    if (nextZoom <= 1.01f) {
+                                        editorPanX.snapTo(0f)
+                                        editorPanY.snapTo(0f)
+                                    } else {
+                                        editorPanX.snapTo((editorPanX.value + pan.x).coerceIn(-maxPanX, maxPanX))
+                                        editorPanY.snapTo((editorPanY.value + pan.y).coerceIn(-maxPanY, maxPanY))
+                                    }
+                                }
+                            }
+                        } else if (pressed.size == 1 &&
+                            editorZoom.value > 1.04f &&
+                            latestActiveTool == EditorTool.ADJUSTMENTS
+                        ) {
+                            val change = pressed.first()
+                            val dx = change.position.x - change.previousPosition.x
+                            val dy = change.position.y - change.previousPosition.y
+                            totalDx += dx
+                            totalDy += dy
+                            if (!singleFingerPanStarted && hypot(totalDx, totalDy) > slopPx) {
+                                singleFingerPanStarted = true
+                            }
+                            if (singleFingerPanStarted && (dx != 0f || dy != 0f)) {
+                                change.consume()
+                                coroutineScope.launch {
+                                    val maxPanX = (size.width * (editorZoom.value - 1f)).coerceAtLeast(0f) / 2f
+                                    val maxPanY = (size.height * (editorZoom.value - 1f)).coerceAtLeast(0f) / 2f
+                                    editorPanX.snapTo((editorPanX.value + dx).coerceIn(-maxPanX, maxPanX))
+                                    editorPanY.snapTo((editorPanY.value + dy).coerceIn(-maxPanY, maxPanY))
+                                }
+                            }
+                        }
+                    }
+                    if (editorZoom.value < 1.04f && editorZoom.value != 1f) {
+                        coroutineScope.launch {
+                            launch { editorZoom.animateTo(1f, PixelUpIAMotion.spatialFloatSpring) }
+                            launch { editorPanX.animateTo(0f, PixelUpIAMotion.spatialFloatSpring) }
+                            launch { editorPanY.animateTo(0f, PixelUpIAMotion.spatialFloatSpring) }
+                        }
+                    }
+                }
+            }
             .padding(16.dp),
         contentAlignment = Alignment.Center
     ) {
         val maxW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val maxH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
 
-        val rotatedOdd = editState.geometry.rotation90Steps % 2 != 0
+        val geom = editState.geometry
+        val crop = geom.cropRect.clamped()
+        val isFocusedOnCrop = !isComparingOriginal && activeTool != EditorTool.GEOMETRY && !crop.isFull
+
+        val rotatedOdd = geom.rotation90Steps % 2 != 0
         val srcW = if (rotatedOdd) bitmap.height.toFloat() else bitmap.width.toFloat()
         val srcH = if (rotatedOdd) bitmap.width.toFloat() else bitmap.height.toFloat()
-        val aspect = (srcW / srcH.coerceAtLeast(1f)).coerceIn(0.2f, 5f)
+        val fullImageAspect = (srcW / srcH.coerceAtLeast(1f)).coerceIn(0.2f, 5f)
 
-        val fitW: Float
-        val fitH: Float
-        if (maxW / maxH > aspect) {
-            fitH = maxH
-            fitW = fitH * aspect
+        // Si estamos fuera de Geometria y existe un recorte, el lienzo hace foco exclusivamente en el recorte
+        val stageAspect = if (isFocusedOnCrop) {
+            ((crop.width * fullImageAspect) / crop.height).coerceIn(0.18f, 5.5f)
         } else {
-            fitW = maxW
-            fitH = fitW / aspect
+            fullImageAspect
         }
 
-        val boxWidthDp = with(density) { fitW.toDp() }
-        val boxHeightDp = with(density) { fitH.toDp() }
+        val stageW: Float
+        val stageH: Float
+        if (maxW / maxH > stageAspect) {
+            stageH = maxH
+            stageW = stageH * stageAspect
+        } else {
+            stageW = maxW
+            stageH = stageW / stageAspect
+        }
 
-        val agslEffect = remember(editState.adjustments, fitW, fitH, isComparingOriginal) {
+        // Dimensiones completas de la imagen dentro del lienzo (si hay foco en recorte, se escala para llenar exactamente el recorte)
+        val contentImageW = if (isFocusedOnCrop) stageW / crop.width else stageW
+        val contentImageH = if (isFocusedOnCrop) stageH / crop.height else stageH
+        val cropOffsetX = if (isFocusedOnCrop) {
+            // Centro de la imagen completa desplazado para que el centro del recorte coincida con el centro del escenario
+            (0.5f - (crop.left + crop.width * 0.5f)) * contentImageW
+        } else 0f
+        val cropOffsetY = if (isFocusedOnCrop) {
+            (0.5f - (crop.top + crop.height * 0.5f)) * contentImageH
+        } else 0f
+
+        val stageWidthDp = with(density) { stageW.toDp() }
+        val stageHeightDp = with(density) { stageH.toDp() }
+        val fullImageWidthDp = with(density) { contentImageW.toDp() }
+        val fullImageHeightDp = with(density) { contentImageH.toDp() }
+
+        // En modo enfocado en el recorte, el shader AGSL corre sobre el contenedor recortado [0..1]
+        // En modo Geometria, el shader AGSL recibe cropBounds para que la vineta siga el recorte en vivo
+        val shaderCropBounds = if (isFocusedOnCrop) CropRectNormalized() else crop
+        val agslEffect = remember(editState.adjustments, stageW, stageH, shaderCropBounds, isComparingOriginal) {
             if (isComparingOriginal) null
-            else EditorAgslShader.createRenderEffectOrNull(editState.adjustments, fitW, fitH)
+            else EditorAgslShader.createRenderEffectOrNull(
+                adjustments = editState.adjustments,
+                widthPx = stageW,
+                heightPx = stageH,
+                cropBounds = shaderCropBounds
+            )
         }
         val fallbackFilter = remember(editState.adjustments, agslEffect, isComparingOriginal) {
             if (isComparingOriginal || agslEffect != null) null
             else EditorAgslShader.createFallbackColorFilter(editState.adjustments)
         }
 
+        // Contenedor con pinch-to-zoom del editor aplicado (Compose invierte automaticamente los toques en hijos)
         Box(
             modifier = Modifier
-                .size(width = boxWidthDp, height = boxHeightDp)
+                .graphicsLayer {
+                    scaleX = editorZoom.value
+                    scaleY = editorZoom.value
+                    translationX = editorPanX.value
+                    translationY = editorPanY.value
+                }
+                .size(width = stageWidthDp, height = stageHeightDp)
                 .clipToBounds()
         ) {
-            // Capa 1: Imagen con transformaciones geometricas y ajustes GPU en tiempo real
-            val geom = editState.geometry
-            Image(
-                bitmap = imageBitmap,
-                contentDescription = "Vista previa de edición",
-                contentScale = ContentScale.Fit,
-                colorFilter = fallbackFilter,
+            // Capa 1: Imagen transformada + AGSL aplicado directamente al area del escenario (vineta en el recorte)
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .clipToBounds()
                     .graphicsLayer {
-                        rotationZ = geom.totalRotationDegrees
-                        scaleX = if (geom.flipHorizontal) -1f else 1f
-                        scaleY = if (geom.flipVertical) -1f else 1f
-                        rotationX = geom.perspectiveVertical * 18f
-                        rotationY = -geom.perspectiveHorizontal * 18f
-                        cameraDistance = 14f * density.density
                         if (agslEffect != null) {
                             renderEffect = agslEffect
                         }
-                    }
-            )
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Image(
+                    bitmap = imageBitmap,
+                    contentDescription = "Vista previa de edición",
+                    contentScale = ContentScale.Fit,
+                    colorFilter = fallbackFilter,
+                    modifier = Modifier
+                        .requiredSize(width = fullImageWidthDp, height = fullImageHeightDp)
+                        .graphicsLayer {
+                            translationX = cropOffsetX
+                            translationY = cropOffsetY
+                            rotationZ = geom.totalRotationDegrees
+                            scaleX = if (geom.flipHorizontal) -1f else 1f
+                            scaleY = if (geom.flipVertical) -1f else 1f
+                            rotationX = geom.perspectiveVertical * 18f
+                            rotationY = -geom.perspectiveHorizontal * 18f
+                            cameraDistance = 14f * density.density
+                        }
+                )
+            }
 
-            // Fallback de vineta en tiempo real para API < 33 (cuando AGSL no esta activo)
+            // Fallback de vineta en API < 33: centrada y limitada exactamente al area del recorte
             if (!isComparingOriginal && agslEffect == null && editState.adjustments.vignette > 0.005f) {
                 val vigAlpha = (editState.adjustments.vignette * 0.72f).coerceIn(0f, 0.85f)
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    drawRect(
-                        brush = Brush.radialGradient(
-                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = vigAlpha)),
-                            center = Offset(size.width / 2f, size.height / 2f),
-                            radius = hypot(size.width, size.height) * 0.56f
+                    val vLeft = if (isFocusedOnCrop) 0f else crop.left * size.width
+                    val vTop = if (isFocusedOnCrop) 0f else crop.top * size.height
+                    val vRight = if (isFocusedOnCrop) size.width else crop.right * size.width
+                    val vBottom = if (isFocusedOnCrop) size.height else crop.bottom * size.height
+                    val vW = (vRight - vLeft).coerceAtLeast(1f)
+                    val vH = (vBottom - vTop).coerceAtLeast(1f)
+                    clipRect(left = vLeft, top = vTop, right = vRight, bottom = vBottom) {
+                        drawRect(
+                            brush = Brush.radialGradient(
+                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = vigAlpha)),
+                                center = Offset(vLeft + vW / 2f, vTop + vH / 2f),
+                                radius = hypot(vW, vH) * 0.56f
+                            ),
+                            topLeft = Offset(vLeft, vTop),
+                            size = Size(vW, vH)
                         )
-                    )
+                    }
                 }
             }
 
-            // Capa 2: Sombreado de recorte activo fuera de la pestana Geometria
-            if (!isComparingOriginal && !geom.cropRect.isFull && activeTool != EditorTool.GEOMETRY) {
-                val crop = geom.cropRect.clamped()
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    drawCropScrim(crop, size, drawHandles = false)
-                }
-            }
-
-            // Capa 3: Trazos de dibujo a mano alzada y textos superpuestos
+            // Capa 2: Trazos de dibujo y textos superpuestos (alineados al recorte activo)
             if (!isComparingOriginal) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
+                    val overlayLeft = if (isFocusedOnCrop) 0f else crop.left * size.width
+                    val overlayTop = if (isFocusedOnCrop) 0f else crop.top * size.height
+                    val overlayW = if (isFocusedOnCrop) size.width else crop.width * size.width
+                    val overlayH = if (isFocusedOnCrop) size.height else crop.height * size.height
+
                     val allStrokes = if (activePoints.isNotEmpty()) {
                         editState.strokes + DrawingStroke(
                             id = -1L,
@@ -193,142 +351,197 @@ fun EditorPreviewCanvas(
                         editState.strokes
                     }
 
-                    for (stroke in allStrokes) {
-                        if (stroke.points.isEmpty()) continue
-                        val strokePx = (stroke.strokeWidthFraction * size.width).coerceAtLeast(2f)
-                        val color = Color(stroke.colorArgb)
-                        if (stroke.points.size == 1) {
-                            val p = stroke.points[0]
-                            drawCircle(
-                                color = color,
-                                radius = strokePx / 2f,
-                                center = Offset(p.x * size.width, p.y * size.height)
-                            )
-                        } else {
-                            val path = Path().apply {
-                                val first = stroke.points[0]
-                                moveTo(first.x * size.width, first.y * size.height)
-                                for (i in 1 until stroke.points.size) {
-                                    val prev = stroke.points[i - 1]
-                                    val curr = stroke.points[i]
-                                    quadraticTo(
-                                        prev.x * size.width,
-                                        prev.y * size.height,
-                                        ((prev.x + curr.x) * 0.5f) * size.width,
-                                        ((prev.y + curr.y) * 0.5f) * size.height
+                    clipRect(
+                        left = overlayLeft,
+                        top = overlayTop,
+                        right = overlayLeft + overlayW,
+                        bottom = overlayTop + overlayH
+                    ) {
+                        for (stroke in allStrokes) {
+                            if (stroke.points.isEmpty()) continue
+                            val strokePx = (stroke.strokeWidthFraction * overlayW).coerceAtLeast(2f)
+                            val color = Color(stroke.colorArgb)
+                            if (stroke.points.size == 1) {
+                                val p = stroke.points[0]
+                                drawCircle(
+                                    color = color,
+                                    radius = strokePx / 2f,
+                                    center = Offset(overlayLeft + p.x * overlayW, overlayTop + p.y * overlayH)
+                                )
+                            } else {
+                                val path = Path().apply {
+                                    val first = stroke.points[0]
+                                    moveTo(overlayLeft + first.x * overlayW, overlayTop + first.y * overlayH)
+                                    for (i in 1 until stroke.points.size) {
+                                        val prev = stroke.points[i - 1]
+                                        val curr = stroke.points[i]
+                                        quadraticTo(
+                                            overlayLeft + prev.x * overlayW,
+                                            overlayTop + prev.y * overlayH,
+                                            overlayLeft + ((prev.x + curr.x) * 0.5f) * overlayW,
+                                            overlayTop + ((prev.y + curr.y) * 0.5f) * overlayH
+                                        )
+                                    }
+                                    val last = stroke.points.last()
+                                    lineTo(overlayLeft + last.x * overlayW, overlayTop + last.y * overlayH)
+                                }
+                                drawPath(
+                                    path = path,
+                                    color = color,
+                                    style = Stroke(
+                                        width = strokePx,
+                                        cap = StrokeCap.Round,
+                                        join = StrokeJoin.Round
+                                    )
+                                )
+                            }
+                        }
+
+                        val baseTextSize = (minOf(overlayW, overlayH) * 0.062f).coerceAtLeast(16f)
+                        drawIntoCanvas { canvas ->
+                            for (item in editState.texts) {
+                                if (item.text.isBlank()) continue
+                                val textSizePx = baseTextSize * item.scale.coerceIn(0.45f, 3.5f)
+                                val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                    color = item.textColorArgb
+                                    textSize = textSizePx
+                                    typeface = Typeface.DEFAULT_BOLD
+                                    textAlign = Paint.Align.CENTER
+                                }
+                                val cx = overlayLeft + item.xFraction * overlayW
+                                val cy = overlayTop + item.yFraction * overlayH
+                                val fm = fillPaint.fontMetrics
+                                val baselineY = cy - (fm.ascent + fm.descent) * 0.5f
+                                val measuredW = fillPaint.measureText(item.text)
+                                val padH = textSizePx * 0.45f
+                                val padV = textSizePx * 0.28f
+                                val boxRect = android.graphics.RectF(
+                                    cx - measuredW / 2f - padH,
+                                    baselineY + fm.ascent - padV,
+                                    cx + measuredW / 2f + padH,
+                                    baselineY + fm.descent + padV
+                                )
+
+                                // Resaltado claro y de alto contraste para distinguir el texto seleccionado
+                                val isSelectedItem = activeTool == EditorTool.TEXT && item.id == selectedTextId
+                                if (isSelectedItem) {
+                                    val selPad = 8.dp.toPx()
+                                    val selRect = android.graphics.RectF(
+                                        boxRect.left - selPad,
+                                        boxRect.top - selPad,
+                                        boxRect.right + selPad,
+                                        boxRect.bottom + selPad
+                                    )
+                                    val selCorner = textSizePx * 0.36f + 4.dp.toPx()
+                                    val tintFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                        color = (primaryHighlightArgb and 0x00FFFFFF) or (0x2A shl 24)
+                                        style = Paint.Style.FILL
+                                    }
+                                    canvas.nativeCanvas.drawRoundRect(selRect, selCorner, selCorner, tintFill)
+                                }
+
+                                item.backgroundColorArgb?.let { bg ->
+                                    val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                        color = bg
+                                        style = Paint.Style.FILL
+                                    }
+                                    canvas.nativeCanvas.drawRoundRect(
+                                        boxRect,
+                                        textSizePx * 0.32f,
+                                        textSizePx * 0.32f,
+                                        bgPaint
                                     )
                                 }
-                                val last = stroke.points.last()
-                                lineTo(last.x * size.width, last.y * size.height)
-                            }
-                            drawPath(
-                                path = path,
-                                color = color,
-                                style = Stroke(
-                                    width = strokePx,
-                                    cap = StrokeCap.Round,
-                                    join = StrokeJoin.Round
-                                )
-                            )
-                        }
-                    }
 
-                    // Render de textos superpuestos (exactamente igual al exportador)
-                    val baseTextSize = (minOf(size.width, size.height) * 0.062f).coerceAtLeast(16f)
-                    drawIntoCanvas { canvas ->
-                        for (item in editState.texts) {
-                            if (item.text.isBlank()) continue
-                            val textSizePx = baseTextSize * item.scale.coerceIn(0.45f, 3.5f)
-                            val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                                color = item.textColorArgb
-                                textSize = textSizePx
-                                typeface = Typeface.DEFAULT_BOLD
-                                textAlign = Paint.Align.CENTER
-                            }
-                            val cx = item.xFraction * size.width
-                            val cy = item.yFraction * size.height
-                            val fm = fillPaint.fontMetrics
-                            val baselineY = cy - (fm.ascent + fm.descent) * 0.5f
-                            val measuredW = fillPaint.measureText(item.text)
-                            val padH = textSizePx * 0.45f
-                            val padV = textSizePx * 0.28f
-                            val boxRect = android.graphics.RectF(
-                                cx - measuredW / 2f - padH,
-                                baselineY + fm.ascent - padV,
-                                cx + measuredW / 2f + padH,
-                                baselineY + fm.descent + padV
-                            )
-
-                            item.backgroundColorArgb?.let { bg ->
-                                val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                                    color = bg
-                                    style = Paint.Style.FILL
+                                item.strokeColorArgb?.let { border ->
+                                    val outlinePaint = Paint(fillPaint).apply {
+                                        color = border
+                                        style = Paint.Style.STROKE
+                                        strokeWidth = (textSizePx * 0.11f).coerceAtLeast(2f)
+                                        strokeJoin = Paint.Join.ROUND
+                                    }
+                                    canvas.nativeCanvas.drawText(item.text, cx, baselineY, outlinePaint)
                                 }
-                                canvas.nativeCanvas.drawRoundRect(
-                                    boxRect,
-                                    textSizePx * 0.32f,
-                                    textSizePx * 0.32f,
-                                    bgPaint
-                                )
-                            }
 
-                            item.strokeColorArgb?.let { border ->
-                                val outlinePaint = Paint(fillPaint).apply {
-                                    color = border
-                                    style = Paint.Style.STROKE
-                                    strokeWidth = (textSizePx * 0.11f).coerceAtLeast(2f)
-                                    strokeJoin = Paint.Join.ROUND
+                                canvas.nativeCanvas.drawText(item.text, cx, baselineY, fillPaint)
+
+                                // Doble marco de seleccion (halo oscuro + borde primario + anclas en esquinas)
+                                if (isSelectedItem) {
+                                    val selPad = 8.dp.toPx()
+                                    val selRect = android.graphics.RectF(
+                                        boxRect.left - selPad,
+                                        boxRect.top - selPad,
+                                        boxRect.right + selPad,
+                                        boxRect.bottom + selPad
+                                    )
+                                    val selCorner = textSizePx * 0.36f + 4.dp.toPx()
+                                    val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                        color = 0xB3000000.toInt()
+                                        style = Paint.Style.STROKE
+                                        strokeWidth = 5.dp.toPx()
+                                    }
+                                    val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                        color = primaryHighlightArgb
+                                        style = Paint.Style.STROKE
+                                        strokeWidth = 2.4.dp.toPx()
+                                        pathEffect = DashPathEffect(floatArrayOf(12f, 8f), 0f)
+                                    }
+                                    canvas.nativeCanvas.drawRoundRect(selRect, selCorner, selCorner, haloPaint)
+                                    canvas.nativeCanvas.drawRoundRect(selRect, selCorner, selCorner, borderPaint)
+
+                                    // Puntos de anclaje en las 4 esquinas para destacar el texto activo
+                                    val dotRadius = 5.5.dp.toPx()
+                                    val dotFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                        color = 0xFFFFFFFF.toInt()
+                                        style = Paint.Style.FILL
+                                    }
+                                    val dotRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                        color = primaryHighlightArgb
+                                        style = Paint.Style.STROKE
+                                        strokeWidth = 2.dp.toPx()
+                                    }
+                                    val corners = arrayOf(
+                                        selRect.left to selRect.top,
+                                        selRect.right to selRect.top,
+                                        selRect.left to selRect.bottom,
+                                        selRect.right to selRect.bottom
+                                    )
+                                    for ((px, py) in corners) {
+                                        canvas.nativeCanvas.drawCircle(px, py, dotRadius, dotFill)
+                                        canvas.nativeCanvas.drawCircle(px, py, dotRadius, dotRing)
+                                    }
                                 }
-                                canvas.nativeCanvas.drawText(item.text, cx, baselineY, outlinePaint)
-                            }
-
-                            canvas.nativeCanvas.drawText(item.text, cx, baselineY, fillPaint)
-
-                            // Marco punteado de seleccion en modo Texto
-                            if (activeTool == EditorTool.TEXT && item.id == selectedTextId) {
-                                val selPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                                    color = 0xFFFFFFFF.toInt()
-                                    style = Paint.Style.STROKE
-                                    strokeWidth = 3f
-                                }
-                                canvas.nativeCanvas.drawRoundRect(
-                                    boxRect,
-                                    textSizePx * 0.32f,
-                                    textSizePx * 0.32f,
-                                    selPaint
-                                )
                             }
                         }
                     }
                 }
             }
 
-            // Capa 4: Gestos interactivos segun la herramienta activa
+            // Capa 3: Gestos especificos de la herramienta activa
             if (!isComparingOriginal) {
                 when (activeTool) {
                     EditorTool.GEOMETRY -> {
-                        val crop = editState.geometry.cropRect.clamped()
                         var activeHandle by remember { mutableStateOf(CropHandle.NONE) }
-                        val targetAspect = remember(editState.geometry.aspectPreset, aspect) {
-                            when (editState.geometry.aspectPreset) {
+                        val targetAspect = remember(geom.aspectPreset, fullImageAspect) {
+                            when (geom.aspectPreset) {
                                 AspectRatioPreset.FREE -> null
-                                AspectRatioPreset.ORIGINAL -> aspect
-                                else -> editState.geometry.aspectPreset.ratio
+                                AspectRatioPreset.ORIGINAL -> fullImageAspect
+                                else -> geom.aspectPreset.ratio
                             }
                         }
 
                         Canvas(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .pointerInput(fitW, fitH, targetAspect) {
+                                .pointerInput(stageW, stageH, targetAspect) {
                                     detectDragGestures(
                                         onDragStart = { start ->
                                             val c = latestState.geometry.cropRect.clamped()
                                             val rect = Rect(
-                                                c.left * fitW,
-                                                c.top * fitH,
-                                                c.right * fitW,
-                                                c.bottom * fitH
+                                                c.left * stageW,
+                                                c.top * stageH,
+                                                c.right * stageW,
+                                                c.bottom * stageH
                                             )
                                             val cornerRadius = 44.dp.toPx()
                                             activeHandle = when {
@@ -351,15 +564,15 @@ fun EditorPreviewCanvas(
                                         onDrag = { change, dragAmount ->
                                             if (activeHandle == CropHandle.NONE) return@detectDragGestures
                                             change.consume()
-                                            val dx = dragAmount.x / fitW
-                                            val dy = dragAmount.y / fitH
+                                            val dx = dragAmount.x / stageW
+                                            val dy = dragAmount.y / stageH
                                             val cur = latestState.geometry.cropRect.clamped()
                                             val updated = updateCropWithHandle(
                                                 current = cur,
                                                 handle = activeHandle,
                                                 dx = dx,
                                                 dy = dy,
-                                                imageAspect = aspect,
+                                                imageAspect = fullImageAspect,
                                                 lockedAspect = targetAspect
                                             )
                                             onCropChangeLive(updated)
@@ -375,44 +588,50 @@ fun EditorPreviewCanvas(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .pointerInput(fitW, fitH) {
-                                    detectDragGestures(
-                                        onDragStart = { start ->
-                                            activePoints.clear()
-                                            activePoints.add(
-                                                NormalizedPoint(
-                                                    (start.x / fitW).coerceIn(0f, 1f),
-                                                    (start.y / fitH).coerceIn(0f, 1f)
+                                .pointerInput(stageW, stageH) {
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(requireUnconsumed = false)
+                                        activePoints.clear()
+                                        activePoints.add(
+                                            NormalizedPoint(
+                                                (down.position.x / stageW).coerceIn(0f, 1f),
+                                                (down.position.y / stageH).coerceIn(0f, 1f)
+                                            )
+                                        )
+                                        var abortedForPinch = false
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            val pressed = event.changes.filter { it.pressed }
+                                            if (pressed.isEmpty()) break
+                                            if (pressed.size >= 2) {
+                                                // Ceder al pinch-to-zoom sin dejar un trazo accidental
+                                                abortedForPinch = true
+                                                activePoints.clear()
+                                                break
+                                            }
+                                            val change = pressed.first()
+                                            if (!change.isConsumed) {
+                                                change.consume()
+                                                val nx = (change.position.x / stageW).coerceIn(0f, 1f)
+                                                val ny = (change.position.y / stageH).coerceIn(0f, 1f)
+                                                val last = activePoints.lastOrNull()
+                                                if (last == null || hypot(nx - last.x, ny - last.y) > 0.0035f) {
+                                                    activePoints.add(NormalizedPoint(nx, ny))
+                                                }
+                                            }
+                                        }
+                                        if (!abortedForPinch && activePoints.isNotEmpty()) {
+                                            onStrokeFinished(
+                                                DrawingStroke(
+                                                    id = 0L,
+                                                    points = activePoints.toList(),
+                                                    colorArgb = latestBrushColor,
+                                                    strokeWidthFraction = latestBrushWidth
                                                 )
                                             )
-                                        },
-                                        onDrag = { change, _ ->
-                                            change.consume()
-                                            val pos = change.position
-                                            val nx = (pos.x / fitW).coerceIn(0f, 1f)
-                                            val ny = (pos.y / fitH).coerceIn(0f, 1f)
-                                            val last = activePoints.lastOrNull()
-                                            if (last == null || hypot(nx - last.x, ny - last.y) > 0.004f) {
-                                                activePoints.add(NormalizedPoint(nx, ny))
-                                            }
-                                        },
-                                        onDragEnd = {
-                                            if (activePoints.isNotEmpty()) {
-                                                onStrokeFinished(
-                                                    DrawingStroke(
-                                                        id = 0L,
-                                                        points = activePoints.toList(),
-                                                        colorArgb = latestBrushColor,
-                                                        strokeWidthFraction = latestBrushWidth
-                                                    )
-                                                )
-                                                activePoints.clear()
-                                            }
-                                        },
-                                        onDragCancel = {
                                             activePoints.clear()
                                         }
-                                    )
+                                    }
                                 }
                         )
                     }
@@ -421,43 +640,49 @@ fun EditorPreviewCanvas(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .pointerInput(fitW, fitH) {
+                                .pointerInput(stageW, stageH) {
                                     detectTapGestures(
                                         onTap = { tap ->
-                                            val hit = findHitText(latestState.texts, tap, fitW, fitH)
+                                            val hit = findHitText(latestState.texts, tap, stageW, stageH)
                                             onSelectText(hit?.id)
                                         },
                                         onDoubleTap = { tap ->
-                                            val hit = findHitText(latestState.texts, tap, fitW, fitH)
+                                            val hit = findHitText(latestState.texts, tap, stageW, stageH)
                                             if (hit != null) {
                                                 onEditTextDoubleTap(hit)
                                             }
                                         }
                                     )
                                 }
-                                .pointerInput(fitW, fitH) {
+                                .pointerInput(stageW, stageH) {
                                     awaitEachGesture {
                                         val down = awaitFirstDown(requireUnconsumed = false)
-                                        val hit = findHitText(latestState.texts, down.position, fitW, fitH)
-                                            ?: latestState.texts.firstOrNull { it.id == latestSelectedTextId }
+                                        val hit = findHitText(latestState.texts, down.position, stageW, stageH)
                                             ?: return@awaitEachGesture
                                         onSelectText(hit.id)
                                         var didTransform = false
-                                        do {
+                                        while (true) {
                                             val event = awaitPointerEvent()
-                                            val pan = event.calculatePan()
-                                            val zoom = event.calculateZoom()
-                                            if (pan != Offset.Zero || abs(zoom - 1f) > 0.002f) {
+                                            val pressed = event.changes.filter { it.pressed }
+                                            if (pressed.isEmpty()) break
+                                            if (pressed.size >= 2) {
+                                                // Permitir pinch-to-zoom del lienzo si el usuario usa 2 dedos
+                                                break
+                                            }
+                                            val change = pressed.first()
+                                            val dx = change.position.x - change.previousPosition.x
+                                            val dy = change.position.y - change.previousPosition.y
+                                            if (dx != 0f || dy != 0f) {
                                                 didTransform = true
+                                                change.consume()
                                                 onTransformTextLive(
                                                     hit.id,
-                                                    pan.x / fitW,
-                                                    pan.y / fitH,
-                                                    zoom
+                                                    dx / stageW,
+                                                    dy / stageH,
+                                                    1f
                                                 )
-                                                event.changes.forEach { it.consume() }
                                             }
-                                        } while (event.changes.any { it.pressed })
+                                        }
                                         if (didTransform) {
                                             onTransformTextCommit()
                                         }
@@ -466,7 +691,26 @@ fun EditorPreviewCanvas(
                         )
                     }
 
-                    EditorTool.ADJUSTMENTS -> Unit
+                    EditorTool.ADJUSTMENTS -> {
+                        // Doble toque en Ajustes restablece el zoom del editor a 1x
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .pointerInput(Unit) {
+                                    detectTapGestures(
+                                        onDoubleTap = {
+                                            if (editorZoom.value > 1.05f) {
+                                                coroutineScope.launch {
+                                                    launch { editorZoom.animateTo(1f, PixelUpIAMotion.spatialFloatSpring) }
+                                                    launch { editorPanX.animateTo(0f, PixelUpIAMotion.spatialFloatSpring) }
+                                                    launch { editorPanY.animateTo(0f, PixelUpIAMotion.spatialFloatSpring) }
+                                                }
+                                            }
+                                        }
+                                    )
+                                }
+                        )
+                    }
                 }
             }
         }
@@ -478,7 +722,7 @@ fun EditorPreviewCanvas(
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .padding(top = 8.dp)
+                .padding(top = 4.dp)
         ) {
             Surface(
                 shape = CircleShape,
@@ -492,6 +736,49 @@ fun EditorPreviewCanvas(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
                 )
+            }
+        }
+
+        // Insignia flotante de zoom activo dentro del editor con toque para volver a 1x
+        AnimatedVisibility(
+            visible = editorZoom.value > 1.05f && !isComparingOriginal,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 4.dp)
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.92f),
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                shadowElevation = 4.dp,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable {
+                        coroutineScope.launch {
+                            launch { editorZoom.animateTo(1f, PixelUpIAMotion.spatialFloatSpring) }
+                            launch { editorPanX.animateTo(0f, PixelUpIAMotion.spatialFloatSpring) }
+                            launch { editorPanY.animateTo(0f, PixelUpIAMotion.spatialFloatSpring) }
+                        }
+                    }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ZoomOutMap,
+                        contentDescription = "Restablecer zoom",
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = String.format(Locale.US, "%.1fx", editorZoom.value),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
         }
     }
@@ -517,7 +804,6 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawCropScrim(
 
     if (!drawHandles) return
 
-    // Borde principal del area de recorte
     drawRect(
         color = Color.White,
         topLeft = Offset(left, top),
@@ -525,7 +811,6 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawCropScrim(
         style = Stroke(width = 2.dp.toPx())
     )
 
-    // Regla de tercios
     val gridColor = Color.White.copy(alpha = 0.42f)
     val gridStroke = 1.dp.toPx()
     for (i in 1..2) {
@@ -535,7 +820,6 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawCropScrim(
         drawLine(gridColor, Offset(left, y), Offset(right, y), strokeWidth = gridStroke)
     }
 
-    // Asas en L en las 4 esquinas
     val handleLen = 20.dp.toPx().coerceAtMost(minOf(rectW, rectH) * 0.35f)
     val handleStroke = 4.dp.toPx()
     drawLine(Color.White, Offset(left, top), Offset(left + handleLen, top), handleStroke, cap = StrokeCap.Round)
@@ -594,7 +878,6 @@ private fun updateCropWithHandle(
     }
 
     if (lockedAspect != null) {
-        // Mantener relacion de aspecto exacta: (widthNorm * imageAspect) / heightNorm == lockedAspect
         val desiredW = (r - l).coerceAtLeast(minSize)
         val requiredH = (desiredW * imageAspect / lockedAspect).coerceIn(minSize, 1f)
         val actualW = (requiredH * lockedAspect / imageAspect).coerceIn(minSize, 1f)
@@ -628,10 +911,10 @@ private fun findHitText(
     width: Float,
     height: Float
 ): TextOverlayItem? {
-    val hitRadius = minOf(width, height) * 0.14f
+    val hitRadius = minOf(width, height) * 0.16f
     return texts.asReversed().firstOrNull { item ->
         val cx = item.xFraction * width
         val cy = item.yFraction * height
-        hypot(tap.x - cx, tap.y - cy) <= hitRadius * item.scale.coerceIn(0.8f, 2f)
+        hypot(tap.x - cx, tap.y - cy) <= hitRadius * item.scale.coerceIn(0.8f, 2.2f)
     }
 }

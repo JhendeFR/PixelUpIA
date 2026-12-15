@@ -52,6 +52,10 @@ import androidx.compose.material.icons.rounded.ColorLens
 import androidx.compose.material.icons.rounded.Compare
 import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.Crop
+import androidx.compose.material.icons.rounded.CropFree
+import androidx.compose.material.icons.rounded.CropLandscape
+import androidx.compose.material.icons.rounded.CropPortrait
+import androidx.compose.material.icons.rounded.CropSquare
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Details
 import androidx.compose.material.icons.rounded.Edit
@@ -100,6 +104,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -115,9 +120,11 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jhendefr.pixelupia.domain.model.AdjustmentParam
+import com.jhendefr.pixelupia.domain.model.AspectOrientation
 import com.jhendefr.pixelupia.domain.model.AspectRatioPreset
 import com.jhendefr.pixelupia.domain.model.EditorSaveMode
 import com.jhendefr.pixelupia.domain.model.Photo
@@ -542,43 +549,57 @@ private fun GeometryControlPanel(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 FilterChip(
                     selected = subTab == 0,
                     onClick = { subTab = 0 },
-                    label = { Text("Recorte y giro") }
+                    label = { Text("Recorte y giro", maxLines = 1, softWrap = false) }
                 )
                 FilterChip(
                     selected = subTab == 1,
                     onClick = { subTab = 1 },
-                    label = { Text("Perspectiva") }
+                    label = { Text("Perspectiva", maxLines = 1, softWrap = false) }
                 )
             }
             if (!geom.isIdentity) {
-                TextButton(onClick = onResetGeometry) {
+                TextButton(
+                    onClick = onResetGeometry,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
                     Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Restablecer")
+                    Text(
+                        text = "Restablecer",
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Clip
+                    )
                 }
             }
         }
 
         if (subTab == 0) {
-            // Regla angular interactiva para enderezar (-45 deg .. +45 deg)
+            // Regla angular fluida para enderezar (-45 deg .. +45 deg)
             StraightenAngularRuler(
                 degrees = geom.straightenDegrees,
                 onDegreesChange = onStraightenLive,
                 onCommit = onCommit
             )
 
-            // Acciones rapidas de geometria + relaciones de aspecto
+            // Fila 1: Acciones rapidas de rotacion 90 deg y espejos
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -593,13 +614,13 @@ private fun GeometryControlPanel(
                 ) {
                     Icon(Icons.AutoMirrored.Rounded.RotateRight, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("90°")
+                    Text("Rotar 90°", maxLines = 1, softWrap = false)
                 }
                 FilterChip(
                     selected = geom.flipHorizontal,
                     onClick = onFlipH,
                     leadingIcon = { Icon(Icons.Rounded.Flip, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                    label = { Text("Espejo H") }
+                    label = { Text("Espejo H", maxLines = 1, softWrap = false) }
                 )
                 FilterChip(
                     selected = geom.flipVertical,
@@ -613,13 +634,40 @@ private fun GeometryControlPanel(
                                 .rotate(90f)
                         )
                     },
-                    label = { Text("Espejo V") }
+                    label = { Text("Espejo V", maxLines = 1, softWrap = false) }
                 )
-                AspectRatioPreset.entries.forEach { preset ->
+            }
+
+            // Fila 2: Relaciones de aspecto predefinidas (Libre, Original, 1:1, Verticales y Horizontales)
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                items(AspectRatioPreset.entries, key = { it.name }) { preset ->
+                    val presetIcon = when {
+                        preset == AspectRatioPreset.FREE -> Icons.Rounded.CropFree
+                        preset == AspectRatioPreset.SQUARE -> Icons.Rounded.CropSquare
+                        preset.orientation == AspectOrientation.PORTRAIT -> Icons.Rounded.CropPortrait
+                        preset.orientation == AspectOrientation.LANDSCAPE -> Icons.Rounded.CropLandscape
+                        else -> Icons.Rounded.Crop
+                    }
                     FilterChip(
                         selected = geom.aspectPreset == preset,
                         onClick = { onSelectAspect(preset) },
-                        label = { Text(preset.label) }
+                        leadingIcon = {
+                            Icon(
+                                imageVector = presetIcon,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = preset.label,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     )
                 }
             }
@@ -685,6 +733,11 @@ private fun StraightenAngularRuler(
     val primaryColor = MaterialTheme.colorScheme.primary
     val tickColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
     val majorTickColor = MaterialTheme.colorScheme.onSurface
+    val haptic = LocalHapticFeedback.current
+
+    val latestDegrees by rememberUpdatedState(degrees)
+    val latestOnChange by rememberUpdatedState(onDegreesChange)
+    val latestOnCommit by rememberUpdatedState(onCommit)
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -705,10 +758,13 @@ private fun StraightenAngularRuler(
                     text = "· Tocar para 0°",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.clickable {
-                        onDegreesChange(0f)
-                        onCommit()
-                    }
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable {
+                            onDegreesChange(0f)
+                            onCommit()
+                        }
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
                 )
             }
         }
@@ -719,16 +775,27 @@ private fun StraightenAngularRuler(
                 .height(38.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .background(MaterialTheme.colorScheme.surfaceContainer)
-                .pointerInput(degrees) {
-                    var currentDeg = degrees
+                .pointerInput(Unit) {
+                    var dragDegrees = 0f
+                    var lastHapticStep = 0
                     detectHorizontalDragGestures(
-                        onDragEnd = onCommit,
-                        onDragCancel = onCommit,
+                        onDragStart = {
+                            dragDegrees = latestDegrees
+                            lastHapticStep = (dragDegrees / 5f).roundToInt()
+                        },
+                        onDragEnd = { latestOnCommit() },
+                        onDragCancel = { latestOnCommit() },
                         onHorizontalDrag = { change, dragAmount ->
                             change.consume()
-                            currentDeg = (currentDeg - dragAmount * 0.14f).coerceIn(-45f, 45f)
-                            val snapped = if (abs(currentDeg) < 0.7f) 0f else currentDeg
-                            onDegreesChange(snapped)
+                            val degreesPerPx = 44f / size.width.coerceAtLeast(1)
+                            dragDegrees = (dragDegrees - dragAmount * degreesPerPx).coerceIn(-45f, 45f)
+                            val snapped = if (abs(dragDegrees) < 0.35f) 0f else dragDegrees
+                            val step = (snapped / 5f).roundToInt()
+                            if (step != lastHapticStep) {
+                                lastHapticStep = step
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            latestOnChange(snapped)
                         }
                     )
                 }
@@ -1020,6 +1087,34 @@ private fun TextControlPanel(
         if (selectedText != null) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                ) {
+                    Text(
+                        text = "Editando: «${selectedText.text}»",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "${(selectedText.scale * 100).roundToInt()}%",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1037,6 +1132,15 @@ private fun TextControlPanel(
                     selected = styleTarget == 2,
                     onClick = { styleTarget = 2 },
                     label = { Text("Fondo") }
+                )
+                Spacer(modifier = Modifier.weight(1f))
+                Slider(
+                    value = selectedText.scale,
+                    onValueChange = { newScale ->
+                        onUpdateStyle(null, null, false, null, false, newScale)
+                    },
+                    valueRange = 0.45f..3.0f,
+                    modifier = Modifier.width(100.dp)
                 )
             }
 

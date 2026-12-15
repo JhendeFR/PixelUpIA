@@ -130,6 +130,7 @@ fun ZoomablePhotoStage(
                 awaitEachGesture {
                     val firstDown = awaitFirstDown(requireUnconsumed = false)
                     var verticalLock = VerticalDragLock.UNDECIDED
+                    var isSingleFingerZoomPanning = false
                     var totalDx = 0f
                     var totalDy = 0f
                     var swipeUpFired = false
@@ -144,7 +145,7 @@ fun ZoomablePhotoStage(
                         val pointerCount = pressed.size
                         val isZoomed = scale.value > 1.03f
 
-                        if (pointerCount >= 2 || isZoomed) {
+                        if (pointerCount >= 2) {
                             val zoom = event.calculateZoom()
                             val pan = event.calculatePan()
                             val centroid = event.calculateCentroid(useCurrent = false)
@@ -175,6 +176,31 @@ fun ZoomablePhotoStage(
                                     offsetX.snapTo(rawX.coerceIn(-maxX, maxX))
                                     offsetY.snapTo(rawY.coerceIn(-maxY, maxY))
                                     latestOnLockChanged(newScale > 1.03f)
+                                }
+                            }
+                        } else if (pointerCount == 1 && isZoomed) {
+                            // No consumir pequenos movimientos (< touchSlop) para que el doble toque vuelva a 1x siempre
+                            val change = pressed.first()
+                            val dx = change.position.x - change.previousPosition.x
+                            val dy = change.position.y - change.previousPosition.y
+                            totalDx += dx
+                            totalDy += dy
+
+                            if (!isSingleFingerZoomPanning &&
+                                kotlin.math.hypot(totalDx, totalDy) > touchSlopPx
+                            ) {
+                                isSingleFingerZoomPanning = true
+                            }
+
+                            if (isSingleFingerZoomPanning && (dx != 0f || dy != 0f)) {
+                                change.consume()
+                                coroutineScope.launch {
+                                    val w = containerSize.width.toFloat().coerceAtLeast(1f)
+                                    val h = containerSize.height.toFloat().coerceAtLeast(1f)
+                                    val maxX = (w * (scale.value - 1f)).coerceAtLeast(0f) / 2f
+                                    val maxY = (h * (scale.value - 1f)).coerceAtLeast(0f) / 2f
+                                    offsetX.snapTo((offsetX.value + dx).coerceIn(-maxX, maxX))
+                                    offsetY.snapTo((offsetY.value + dy).coerceIn(-maxY, maxY))
                                 }
                             }
                         } else if (pointerCount == 1) {

@@ -8,6 +8,7 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.asComposeRenderEffect
+import com.jhendefr.pixelupia.domain.model.CropRectNormalized
 import com.jhendefr.pixelupia.domain.model.ImageAdjustments
 import kotlin.math.PI
 import kotlin.math.abs
@@ -17,15 +18,16 @@ import kotlin.math.sqrt
 
 /**
  * Pipeline GPU en tiempo real para el editor de fotos:
- * - API 33+ (Android 13+): RuntimeShader AGSL completo para los 11 ajustes (incluyendo
- *   altas luces, sombras, punto blanco/negro, tono, calidez, vineta y nitidez).
- * - API 24-32: Fallback acelerado por GPU mediante ColorMatrix + overlay radial de vineta.
+ * - API 33+ (Android 13+): RuntimeShader AGSL completo para los 11 ajustes,
+ *   con soporte de cropBounds para que la vineta siempre se aplique al recorte activo.
+ * - API 24-32: Fallback acelerado por GPU mediante ColorMatrix + overlay radial en el recorte.
  */
 object EditorAgslShader {
 
     private const val AGSL_SOURCE = """
         uniform shader image;
         uniform float2 resolution;
+        uniform float4 cropBounds;
         uniform float brightness;
         uniform float contrast;
         uniform float whitePoint;
@@ -86,7 +88,9 @@ object EditorAgslShader {
             if (vignette > 0.005) {
                 float2 safeRes = max(resolution, float2(1.0, 1.0));
                 float2 uv = fragCoord / safeRes;
-                float2 centered = (uv - 0.5) * 2.0;
+                float2 cropSize = max(cropBounds.zw - cropBounds.xy, float2(0.01, 0.01));
+                float2 cropUv = (uv - cropBounds.xy) / cropSize;
+                float2 centered = (cropUv - 0.5) * 2.0;
                 float dist = length(centered);
                 float vig = smoothstep(0.45, 1.45, dist);
                 rgb *= (1.0 - vig * vignette * 0.78);
@@ -103,21 +107,25 @@ object EditorAgslShader {
     fun createRenderEffectOrNull(
         adjustments: ImageAdjustments,
         widthPx: Float,
-        heightPx: Float
+        heightPx: Float,
+        cropBounds: CropRectNormalized = CropRectNormalized()
     ): RenderEffect? {
         if (!supportsAgsl || adjustments.isIdentity) return null
-        return createAgslEffectApi33(adjustments, widthPx, heightPx)
+        return createAgslEffectApi33(adjustments, widthPx, heightPx, cropBounds)
     }
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     private fun createAgslEffectApi33(
         adj: ImageAdjustments,
         widthPx: Float,
-        heightPx: Float
+        heightPx: Float,
+        cropBounds: CropRectNormalized
     ): RenderEffect? {
         return runCatching {
+            val c = cropBounds.clamped()
             val shader = RuntimeShader(AGSL_SOURCE)
             shader.setFloatUniform("resolution", widthPx.coerceAtLeast(1f), heightPx.coerceAtLeast(1f))
+            shader.setFloatUniform("cropBounds", c.left, c.top, c.right, c.bottom)
             shader.setFloatUniform("brightness", adj.brightness)
             shader.setFloatUniform("contrast", adj.contrast)
             shader.setFloatUniform("whitePoint", adj.whitePoint)
@@ -141,7 +149,6 @@ object EditorAgslShader {
 
         val result = ColorMatrix()
 
-        // Brillo, contraste, punto blanco/negro y compensacion aproximada de altas luces/sombras
         val contrastScale = (1f + adj.contrast * 0.65f) *
             (1f / (1f - adj.whitePoint * 0.22f).coerceAtLeast(0.05f)) *
             (1f / (1f - adj.blackPoint * 0.22f).coerceAtLeast(0.05f))

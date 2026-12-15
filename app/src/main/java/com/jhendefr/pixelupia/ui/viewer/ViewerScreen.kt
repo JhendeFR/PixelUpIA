@@ -7,7 +7,14 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColor
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -79,6 +86,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -520,9 +528,10 @@ fun ViewerScreen(
                             }
                         }
                     } else {
+                        // Barra flotante de 5 acciones con IA centrada y animacion sutil
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             val isFavorite = uiState.favoritePhotoIds.contains(currentPhoto.id)
@@ -546,10 +555,7 @@ fun ViewerScreen(
                                 onClick = { viewModel.onEvent(ViewerEvent.OpenEditor) }
                             )
 
-                            ViewerDockAction(
-                                icon = Icons.Rounded.AutoAwesome,
-                                label = "IA",
-                                highlighted = true,
+                            ViewerAnimatedAiAction(
                                 onClick = { viewModel.onEvent(ViewerEvent.ToggleAiMode) }
                             )
 
@@ -557,6 +563,14 @@ fun ViewerScreen(
                                 icon = Icons.Outlined.Share,
                                 label = "Compartir",
                                 onClick = { sharePhotos(context, listOf(currentPhoto)) }
+                            )
+
+                            ViewerDockAction(
+                                icon = Icons.Rounded.DeleteOutline,
+                                label = "Eliminar",
+                                iconTint = MaterialTheme.colorScheme.error,
+                                labelColor = MaterialTheme.colorScheme.error,
+                                onClick = { viewModel.onEvent(ViewerEvent.RequestDelete(currentPhoto)) }
                             )
                         }
                     }
@@ -578,32 +592,21 @@ fun ViewerScreen(
 private fun ViewerDockAction(
     icon: ImageVector,
     label: String,
-    highlighted: Boolean = false,
     iconTint: Color? = null,
+    labelColor: Color? = null,
     iconModifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    val containerColor = if (highlighted) {
-        MaterialTheme.colorScheme.primaryContainer
-    } else {
-        Color.Transparent
-    }
-    val contentColor = if (highlighted) {
-        MaterialTheme.colorScheme.onPrimaryContainer
-    } else {
-        MaterialTheme.colorScheme.onSurface
-    }
+    val contentColor = MaterialTheme.colorScheme.onSurface
 
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = containerColor,
-        contentColor = contentColor,
+    Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(18.dp))
             .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Icon(
@@ -616,7 +619,101 @@ private fun ViewerDockAction(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium,
+                color = labelColor ?: contentColor,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+/**
+ * Accion central de IA sin contorno fijo (para no parecer presionada) con una animacion
+ * ligera de pulso, inclinacion suave y brillo de color para destacar con elegancia M3.
+ */
+@Composable
+private fun ViewerAnimatedAiAction(
+    onClick: () -> Unit
+) {
+    val infiniteTransition = rememberInfiniteTransition(label = "AiSparkleTransition")
+    val pulseScale by infiniteTransition.animateFloat(
+        initialValue = 0.96f,
+        targetValue = 1.12f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1700, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "AiPulseScale"
+    )
+    val tiltDegrees by infiniteTransition.animateFloat(
+        initialValue = -7f,
+        targetValue = 7f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "AiTiltDegrees"
+    )
+    val glowAlpha by infiniteTransition.animateFloat(
+        initialValue = 0.08f,
+        targetValue = 0.24f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1700, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "AiGlowAlpha"
+    )
+    val sparkleTint by infiniteTransition.animateColor(
+        initialValue = MaterialTheme.colorScheme.primary,
+        targetValue = MaterialTheme.colorScheme.tertiary,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2400, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "AiSparkleColor"
+    )
+
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .scale(pulseScale)
+                        .background(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    sparkleTint.copy(alpha = glowAlpha),
+                                    Color.Transparent
+                                )
+                            ),
+                            shape = CircleShape
+                        )
+                )
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = "IA",
+                    tint = sparkleTint,
+                    modifier = Modifier
+                        .size(22.dp)
+                        .scale(pulseScale)
+                        .rotate(tiltDegrees)
+                )
+            }
+            Spacer(modifier = Modifier.height(1.dp))
+            Text(
+                text = "IA",
+                style = MaterialTheme.typography.labelSmall,
+                color = sparkleTint,
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 1
             )
         }

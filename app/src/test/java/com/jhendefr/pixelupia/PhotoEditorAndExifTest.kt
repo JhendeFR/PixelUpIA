@@ -2,6 +2,7 @@ package com.jhendefr.pixelupia
 
 import com.jhendefr.pixelupia.data.media.PhotoExifMetadataDataSource
 import com.jhendefr.pixelupia.domain.model.AdjustmentParam
+import com.jhendefr.pixelupia.domain.model.AspectRatioPreset
 import com.jhendefr.pixelupia.domain.model.CropRectNormalized
 import com.jhendefr.pixelupia.domain.model.EditHistoryStack
 import com.jhendefr.pixelupia.domain.model.EditState
@@ -85,6 +86,19 @@ class PhotoEditorAndExifTest {
         assertNotNull(lon)
         assertEquals(-16.5, lat!!, 0.0001)
         assertEquals(-68.15, lon!!, 0.0001)
+    }
+
+    @Test
+    fun aspectRatioPresetsIncludeRequestedVerticalAndHorizontalRatios() {
+        val labels = AspectRatioPreset.entries.map { it.label }.toSet()
+        val required = listOf(
+            "Libre", "Original", "1:1",
+            "3:4", "2:3", "3:5", "4:5", "5:7", "9:16",
+            "4:3", "3:2", "5:3", "5:4", "7:5", "16:9"
+        )
+        for (label in required) {
+            assertTrue("Missing aspect ratio preset $label", labels.contains(label))
+        }
     }
 
     @Test

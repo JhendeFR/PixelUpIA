@@ -2,12 +2,34 @@ package com.jhendefr.pixelupia.domain.model
 
 import android.content.IntentSender
 
-enum class AspectRatioPreset(val label: String, val ratio: Float?) {
-    FREE("Libre", null),
-    ORIGINAL("Original", -1f),
-    SQUARE("1:1", 1f),
-    FOUR_THREE("4:3", 4f / 3f),
-    SIXTEEN_NINE("16:9", 16f / 9f)
+enum class AspectOrientation {
+    NEUTRAL,
+    PORTRAIT,
+    LANDSCAPE
+}
+
+enum class AspectRatioPreset(
+    val label: String,
+    val ratio: Float?,
+    val orientation: AspectOrientation = AspectOrientation.NEUTRAL
+) {
+    FREE("Libre", null, AspectOrientation.NEUTRAL),
+    ORIGINAL("Original", -1f, AspectOrientation.NEUTRAL),
+    SQUARE("1:1", 1f, AspectOrientation.NEUTRAL),
+    // Verticales (retrato)
+    PORTRAIT_4_5("4:5", 4f / 5f, AspectOrientation.PORTRAIT),
+    PORTRAIT_3_4("3:4", 3f / 4f, AspectOrientation.PORTRAIT),
+    PORTRAIT_5_7("5:7", 5f / 7f, AspectOrientation.PORTRAIT),
+    PORTRAIT_2_3("2:3", 2f / 3f, AspectOrientation.PORTRAIT),
+    PORTRAIT_3_5("3:5", 3f / 5f, AspectOrientation.PORTRAIT),
+    PORTRAIT_9_16("9:16", 9f / 16f, AspectOrientation.PORTRAIT),
+    // Horizontales (paisaje)
+    LANDSCAPE_5_4("5:4", 5f / 4f, AspectOrientation.LANDSCAPE),
+    LANDSCAPE_4_3("4:3", 4f / 3f, AspectOrientation.LANDSCAPE),
+    LANDSCAPE_7_5("7:5", 7f / 5f, AspectOrientation.LANDSCAPE),
+    LANDSCAPE_3_2("3:2", 3f / 2f, AspectOrientation.LANDSCAPE),
+    LANDSCAPE_5_3("5:3", 5f / 3f, AspectOrientation.LANDSCAPE),
+    LANDSCAPE_16_9("16:9", 16f / 9f, AspectOrientation.LANDSCAPE)
 }
 
 /**
