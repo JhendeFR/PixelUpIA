@@ -1,0 +1,61 @@
+{
+  "aihm_version": "0.1.dev1+g9b426b594",
+  "model_id": "real_esrgan_x4plus",
+  "model_name": "Real-ESRGAN-x4plus",
+  "runtime": "RUNTIME_TFLITE",
+  "precision": "PRECISION_FLOAT",
+  "tool_versions": {
+    "qairt": "2.51.0.260929181845",
+    "litert": "1.4.2"
+  },
+  "model_files": [
+    {
+      "filename": "real_esrgan_x4plus.tflite",
+      "inputs": [
+        {
+          "name": "image",
+          "shape": [
+            1,
+            128,
+            128,
+            3
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "value_range": {
+            "double_r": {
+              "min": 0.0,
+              "max": 1.0
+            }
+          },
+          "io_type": "IO_TYPE_IMAGE",
+          "image_metadata": {
+            "color_format": "COLOR_FORMAT_RGB"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "upscaled_image",
+          "shape": [
+            1,
+            512,
+            512,
+            3
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "value_range": {
+            "double_r": {
+              "min": 0.0,
+              "max": 1.0
+            }
+          },
+          "io_type": "IO_TYPE_IMAGE",
+          "image_metadata": {
+            "color_format": "COLOR_FORMAT_RGB"
+          }
+        }
+      ]
+    }
+  ],
+  "use_case": "MODEL_USE_CASE_SUPER_RESOLUTION"
+}

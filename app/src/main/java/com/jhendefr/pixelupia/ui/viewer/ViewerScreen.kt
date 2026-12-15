@@ -5,45 +5,104 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.*
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.*
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.DriveFileMove
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.outlined.FavoriteBorder
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FileCopy
+import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.*
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.compose.AsyncImage
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jhendefr.pixelupia.domain.model.Photo
+import com.jhendefr.pixelupia.domain.model.SuperResolutionModel
+import com.jhendefr.pixelupia.domain.usecase.SaveEditedPhotoUseCase
 import com.jhendefr.pixelupia.ui.common.ConfirmDeleteDialog
 import com.jhendefr.pixelupia.ui.common.FolderPickerDialog
+import com.jhendefr.pixelupia.ui.editor.PhotoEditorScreen
+import com.jhendefr.pixelupia.ui.editor.PhotoEditorViewModel
 import com.jhendefr.pixelupia.ui.gallery.sharePhotos
 import com.jhendefr.pixelupia.ui.theme.PixelUpIAMotion
-import kotlinx.coroutines.launch
+import com.jhendefr.pixelupia.ui.viewer.components.PhotoDetailsBottomSheet
+import com.jhendefr.pixelupia.ui.viewer.components.ZoomablePhotoStage
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -52,6 +111,7 @@ import java.util.Locale
 @Composable
 fun ViewerScreen(
     viewModel: ViewerViewModel,
+    saveEditedPhotoUseCase: SaveEditedPhotoUseCase,
     isFromAi: Boolean = false,
     onSearchSuggestion: ((String) -> Unit)? = null,
     onBackClick: () -> Unit
@@ -59,24 +119,20 @@ fun ViewerScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
+
     var showUI by remember { mutableStateOf(true) }
-    var showInfoSheet by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
+    var backdropAlpha by remember { mutableFloatStateOf(1f) }
+    var isPagerLocked by remember { mutableStateOf(false) }
 
-    // Retroceso nativo escalonado: sheet multimodal -> sheet ocr -> overlay bounding boxes -> modo IA
-    BackHandler(enabled = uiState.showMultimodalDetailsSheet) {
-        viewModel.onEvent(ViewerEvent.DismissMultimodalDetailsSheet)
+    // Retroceso escalonado (editor maneja su propio BackHandler cuando esta abierto)
+    BackHandler(enabled = !uiState.isEditorOpen && uiState.showDetailsSheet) {
+        viewModel.onEvent(ViewerEvent.DismissDetails)
     }
-
-    BackHandler(enabled = !uiState.showMultimodalDetailsSheet && uiState.showOcrDetailsSheet) {
-        viewModel.onEvent(ViewerEvent.ToggleOcrDetailsSheet)
+    BackHandler(enabled = !uiState.isEditorOpen && !uiState.showDetailsSheet && uiState.showSuperResolutionSheet) {
+        viewModel.onEvent(ViewerEvent.DismissSuperResolutionSheet)
     }
-
-    BackHandler(enabled = !uiState.showMultimodalDetailsSheet && !uiState.showOcrDetailsSheet && uiState.activeAiMode != ActiveAiMode.NONE) {
-        viewModel.onEvent(ViewerEvent.CloseDetectionOverlay)
-    }
-
-    BackHandler(enabled = !uiState.showMultimodalDetailsSheet && !uiState.showOcrDetailsSheet && uiState.activeAiMode == ActiveAiMode.NONE && uiState.isAiModeActive) {
+    BackHandler(enabled = !uiState.isEditorOpen && !uiState.showDetailsSheet && !uiState.showSuperResolutionSheet && uiState.isAiModeActive) {
         viewModel.onEvent(ViewerEvent.CloseAiMode)
     }
 
@@ -92,9 +148,7 @@ fun ViewerScreen(
 
     LaunchedEffect(uiState.pendingIntentSender) {
         uiState.pendingIntentSender?.let { sender ->
-            intentSenderLauncher.launch(
-                IntentSenderRequest.Builder(sender).build()
-            )
+            intentSenderLauncher.launch(IntentSenderRequest.Builder(sender).build())
         }
     }
 
@@ -146,15 +200,38 @@ fun ViewerScreen(
 
     val currentPhoto = uiState.photos.getOrNull(pagerState.currentPage) ?: uiState.photos.first()
 
-    LaunchedEffect(pagerState.currentPage) {
-        val photo = uiState.photos.getOrNull(pagerState.currentPage)
-        if (photo != null) {
-            viewModel.onEvent(ViewerEvent.LoadPhotoMetadata(photo.id))
-            viewModel.onEvent(ViewerEvent.CloseDetectionOverlay)
-        }
+    LaunchedEffect(currentPhoto.id) {
+        isPagerLocked = false
+        backdropAlpha = 1f
+        viewModel.onEvent(ViewerEvent.OnActivePhotoChanged(currentPhoto))
     }
 
-    // Dialogos de Gestion
+    // Editor de Fotos a pantalla completa
+    if (uiState.isEditorOpen) {
+        val editorViewModel: PhotoEditorViewModel = viewModel(
+            key = "editor_${currentPhoto.id}",
+            factory = object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                    return PhotoEditorViewModel(
+                        context = context.applicationContext,
+                        saveEditedPhotoUseCase = saveEditedPhotoUseCase
+                    ) as T
+                }
+            }
+        )
+        PhotoEditorScreen(
+            photo = currentPhoto,
+            viewModel = editorViewModel,
+            onClose = { viewModel.onEvent(ViewerEvent.CloseEditor) },
+            onSaved = { msg, overwritten ->
+                viewModel.onEvent(ViewerEvent.OnEditorSaved(msg, overwritten))
+            }
+        )
+        return
+    }
+
+    // Dialogos M3 de gestion
     if (uiState.showDeleteConfirm) {
         ConfirmDeleteDialog(
             count = 1,
@@ -181,537 +258,306 @@ fun ViewerScreen(
         )
     }
 
-    // BottomSheet para Metadatos Estandar
-    if (showInfoSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showInfoSheet = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ) {
-            PhotoMetadataPanel(photo = currentPhoto)
-        }
-    }
-
-    // BottomSheet para Detalles y Copia de OCR
-    if (uiState.showOcrDetailsSheet && uiState.ocrResult != null) {
-        OcrDetailsBottomSheet(
-            ocrResult = uiState.ocrResult!!,
-            selectedBlockId = uiState.selectedBlockId,
-            onSelectBlock = { viewModel.onEvent(ViewerEvent.SelectTextBlock(it)) },
-            onDismiss = { viewModel.onEvent(ViewerEvent.ToggleOcrDetailsSheet) },
-            onCloseOcr = { viewModel.onEvent(ViewerEvent.CloseOcrOverlay) }
+    // Hoja inferior de Detalles y EXIF (se abre con swipe-up o menu de 3 puntos)
+    if (uiState.showDetailsSheet) {
+        PhotoDetailsBottomSheet(
+            photo = currentPhoto,
+            details = uiState.currentPhotoDetails,
+            isLoading = uiState.isLoadingDetails,
+            onDismiss = { viewModel.onEvent(ViewerEvent.DismissDetails) }
         )
     }
 
-    // BottomSheet para Analisis Multimodal Completo (Toda la Imagen)
-    if (uiState.showMultimodalDetailsSheet) {
-        MultimodalDetailsBottomSheet(
-            metadata = uiState.multimodalMetadata,
-            isEnriching = uiState.isEnriching,
-            onTriggerEnrichment = {
-                viewModel.onEvent(ViewerEvent.TriggerFullMultimodalEnrichment(currentPhoto))
-            },
-            onAddTag = { tag ->
-                viewModel.onEvent(ViewerEvent.AddTag(currentPhoto.id, tag))
-            },
-            onRemoveTag = { tag ->
-                viewModel.onEvent(ViewerEvent.RemoveTag(currentPhoto.id, tag))
-            },
-            onViewFaceBoundingBox = {
-                viewModel.onEvent(ViewerEvent.TriggerFaceDetection(currentPhoto.uri))
-            },
-            onSearchSuggestion = onSearchSuggestion,
-            onDismiss = {
-                viewModel.onEvent(ViewerEvent.DismissMultimodalDetailsSheet)
-            }
+    // Hoja informativa de Super-Resolucion (modelos ya integrados, pipeline en la siguiente fase)
+    if (uiState.showSuperResolutionSheet) {
+        SuperResolutionModelsSheet(
+            onDismiss = { viewModel.onEvent(ViewerEvent.DismissSuperResolutionSheet) }
         )
     }
 
-    var isPagerEnabled by remember { mutableStateOf(true) }
+    val photoDateSubtitle = remember(currentPhoto.dateTaken) {
+        val fmt = SimpleDateFormat("d MMM yyyy · HH:mm", Locale.forLanguageTag("es-ES"))
+        fmt.format(Date(currentPhoto.dateTaken))
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(Color.Black.copy(alpha = backdropAlpha))
     ) {
-        // Pager Horizontal de Fotos
         HorizontalPager(
             state = pagerState,
             modifier = Modifier.fillMaxSize(),
-            userScrollEnabled = isPagerEnabled && uiState.activeAiMode == ActiveAiMode.NONE,
+            userScrollEnabled = !isPagerLocked,
             pageSpacing = 16.dp
         ) { page ->
             val photo = uiState.photos[page]
-            ZoomableImage(
+            ZoomablePhotoStage(
                 photo = photo,
+                reloadVersion = if (photo.id == currentPhoto.id) uiState.imageReloadVersion else 0,
                 onTap = { showUI = !showUI },
-                onSwipeUp = { showInfoSheet = true },
-                onZoomChanged = { isPagerEnabled = it <= 1.05f },
-                isAiOverlayActive = uiState.activeAiMode != ActiveAiMode.NONE
+                onSwipeUp = { viewModel.onEvent(ViewerEvent.OpenDetails(photo)) },
+                onSwipeDownDismiss = onBackClick,
+                onZoomOrDragActiveChanged = { locked ->
+                    if (page == pagerState.currentPage) {
+                        isPagerLocked = locked
+                    }
+                },
+                onBackdropAlphaChanged = { alpha ->
+                    if (page == pagerState.currentPage) {
+                        backdropAlpha = alpha
+                    }
+                }
             )
         }
 
-        // Overlay Universal de Bounding Boxes (para cualquier modelo de IA activo)
-        if (uiState.activeAiMode != ActiveAiMode.NONE && uiState.activeBoundingBoxes.isNotEmpty()) {
-            UniversalAiOverlay(
-                boxes = uiState.activeBoundingBoxes,
-                imageWidth = uiState.activeImageDimensions.first,
-                imageHeight = uiState.activeImageDimensions.second,
-                selectedId = uiState.selectedDetectionId,
-                onSelectItem = { viewModel.onEvent(ViewerEvent.SelectDetectionBox(it)) },
-                modifier = Modifier.fillMaxSize()
-            )
-        }
-
-        // Indicador de Análisis de Modelo Independiente en Progreso
-        if (uiState.isAnalyzingModel) {
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.92f),
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(24.dp)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(24.dp),
-                        strokeWidth = 2.5.dp,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Text(
-                        text = uiState.modelAnalysisTitle ?: "Analizando...",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-            }
-        }
-
-        // Indicador de Enriquecimiento Multimodal Completo en Progreso
-        if (uiState.isEnriching) {
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.92f),
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(24.dp)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(24.dp),
-                        strokeWidth = 2.5.dp,
-                        color = MaterialTheme.colorScheme.secondary
-                    )
-                    Text(
-                        text = "Ejecutando analisis completo de todos los modelos...",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-            }
-        }
-
-        // Top Bar como Overlay Tonal
+        // Top Bar con degradado suave y menu de 3 puntos (Copiar, Mover, Eliminar, Detalles)
         AnimatedVisibility(
-            visible = showUI,
-            enter = fadeIn(animationSpec = PixelUpIAMotion.effectsFloatSpring) +
-                    slideInVertically(animationSpec = PixelUpIAMotion.spatialIntOffsetSpring) { -it },
-            exit = fadeOut(animationSpec = PixelUpIAMotion.effectsFloatSpring) +
-                    slideOutVertically(animationSpec = PixelUpIAMotion.spatialIntOffsetSpring) { -it },
+            visible = showUI && backdropAlpha > 0.85f,
+            enter = fadeIn(PixelUpIAMotion.effectsFloatSpring) +
+                slideInVertically(PixelUpIAMotion.spatialIntOffsetSpring) { -it },
+            exit = fadeOut(PixelUpIAMotion.effectsFloatSpring) +
+                slideOutVertically(PixelUpIAMotion.spatialIntOffsetSpring) { -it },
             modifier = Modifier.align(Alignment.TopCenter)
         ) {
-            Surface(
-                color = Color.Black.copy(alpha = 0.5f),
-                modifier = Modifier.fillMaxWidth()
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent)
+                        )
+                    )
+                    .statusBarsPadding()
             ) {
-                Box(modifier = Modifier.statusBarsPadding()) {
-                    TopAppBar(
-                        title = {
+                TopAppBar(
+                    title = {
+                        Column {
                             Text(
                                 text = currentPhoto.name,
                                 color = Color.White,
                                 style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                        },
-                        navigationIcon = {
+                            Text(
+                                text = photoDateSubtitle,
+                                color = Color.White.copy(alpha = 0.76f),
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1
+                            )
+                        }
+                    },
+                    navigationIcon = {
+                        IconButton(
+                            onClick = onBackClick,
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Regresar",
+                                tint = Color.White
+                            )
+                        }
+                    },
+                    actions = {
+                        Box {
                             IconButton(
-                                onClick = onBackClick,
+                                onClick = { showMoreMenu = true },
                                 modifier = Modifier.minimumInteractiveComponentSize()
                             ) {
                                 Icon(
-                                    Icons.AutoMirrored.Filled.ArrowBack,
-                                    contentDescription = "Regresar",
+                                    imageVector = Icons.Rounded.MoreVert,
+                                    contentDescription = "Más opciones",
                                     tint = Color.White
                                 )
                             }
-                        },
-                        actions = {
-                            if (uiState.activeAiMode != ActiveAiMode.NONE) {
-                                FilledTonalButton(
-                                    onClick = { viewModel.onEvent(ViewerEvent.CloseDetectionOverlay) },
-                                    shape = CircleShape,
-                                    colors = ButtonDefaults.filledTonalButtonColors(
-                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.VisibilityOff,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = "Ocultar Cajas",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
+                            DropdownMenu(
+                                expanded = showMoreMenu,
+                                onDismissRequest = { showMoreMenu = false },
+                                shape = RoundedCornerShape(20.dp),
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Copiar", fontWeight = FontWeight.Medium) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.FileCopy,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        viewModel.onEvent(ViewerEvent.RequestCopy(currentPhoto))
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Mover", fontWeight = FontWeight.Medium) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.DriveFileMove,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        viewModel.onEvent(ViewerEvent.RequestMove(currentPhoto))
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "Eliminar",
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DeleteOutline,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        viewModel.onEvent(ViewerEvent.RequestDelete(currentPhoto))
+                                    }
+                                )
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(vertical = 4.dp),
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Detalles", fontWeight = FontWeight.Medium) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Info,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        viewModel.onEvent(ViewerEvent.OpenDetails(currentPhoto))
+                                    }
+                                )
                             }
-                        },
-                        colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
-                    )
-                }
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
+                )
             }
         }
 
-        // Barra Inferior Flotante Estilo Píldora M3 Expressive
+        // Barra inferior flotante M3 Expressive (Favorito, Editar, IA, Compartir) / Modo IA (Super Resolucion)
         AnimatedVisibility(
-            visible = showUI,
-            enter = fadeIn(animationSpec = PixelUpIAMotion.effectsFloatSpring) +
-                    slideInVertically(animationSpec = PixelUpIAMotion.spatialIntOffsetSpring) { it },
-            exit = fadeOut(animationSpec = PixelUpIAMotion.effectsFloatSpring) +
-                    slideOutVertically(animationSpec = PixelUpIAMotion.spatialIntOffsetSpring) { it },
+            visible = showUI && backdropAlpha > 0.85f,
+            enter = fadeIn(PixelUpIAMotion.effectsFloatSpring) +
+                slideInVertically(PixelUpIAMotion.spatialIntOffsetSpring) { it },
+            exit = fadeOut(PixelUpIAMotion.effectsFloatSpring) +
+                slideOutVertically(PixelUpIAMotion.spatialIntOffsetSpring) { it },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 32.dp, start = 12.dp, end = 12.dp)
+                .padding(bottom = 24.dp, start = 16.dp, end = 16.dp)
                 .navigationBarsPadding()
         ) {
             Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.95f),
+                shape = RoundedCornerShape(28.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.96f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
                 tonalElevation = 6.dp,
-                shadowElevation = 8.dp
+                shadowElevation = 10.dp
             ) {
                 AnimatedContent(
                     targetState = uiState.isAiModeActive,
                     transitionSpec = {
-                        (fadeIn(animationSpec = PixelUpIAMotion.effectsFloatSpring) +
-                                slideInHorizontally(animationSpec = PixelUpIAMotion.spatialIntOffsetSpring) { it / 3 })
+                        (fadeIn(PixelUpIAMotion.effectsFloatSpring) +
+                            slideInHorizontally(PixelUpIAMotion.spatialIntOffsetSpring) { it / 4 })
                             .togetherWith(
-                                fadeOut(animationSpec = PixelUpIAMotion.effectsFloatSpring) +
-                                        slideOutHorizontally(animationSpec = PixelUpIAMotion.spatialIntOffsetSpring) { -it / 3 }
+                                fadeOut(PixelUpIAMotion.effectsFloatSpring) +
+                                    slideOutHorizontally(PixelUpIAMotion.spatialIntOffsetSpring) { -it / 4 }
                             )
                     },
-                    label = "BottomBarPillTransition"
+                    label = "ViewerBottomDockTransition"
                 ) { isAiActive ->
                     if (isAiActive) {
-                        // Píldora de Funciones IA: Modelos Independientes + Análisis Completo Separado
                         Row(
-                            modifier = Modifier
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            // 1. TEXTO (OCR) INDEPENDIENTE
-                            val isOcrActive = uiState.activeAiMode == ActiveAiMode.OCR
-                            IconButton(
-                                onClick = { viewModel.onEvent(ViewerEvent.TriggerInteractiveOcr(currentPhoto.uri)) },
-                                modifier = Modifier.minimumInteractiveComponentSize()
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.TextFields,
-                                    contentDescription = "Texto OCR",
-                                    tint = if (isOcrActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-
-                            // 2. ROSTROS INDEPENDIENTE
-                            val isFacesActive = uiState.activeAiMode == ActiveAiMode.FACES
-                            IconButton(
-                                onClick = { viewModel.onEvent(ViewerEvent.TriggerFaceDetection(currentPhoto.uri)) },
-                                modifier = Modifier.minimumInteractiveComponentSize()
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Face,
-                                    contentDescription = "Rostros",
-                                    tint = if (isFacesActive) Color(0xFFE91E63) else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-
-                            // 3. OBJETOS Y PRECISIÓN INDEPENDIENTE
-                            val isObjectsActive = uiState.activeAiMode == ActiveAiMode.OBJECTS
-                            IconButton(
-                                onClick = { viewModel.onEvent(ViewerEvent.TriggerObjectDetection(currentPhoto.uri)) },
-                                modifier = Modifier.minimumInteractiveComponentSize()
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Category,
-                                    contentDescription = "Objetos y precision",
-                                    tint = if (isObjectsActive) Color(0xFF00B0FF) else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-
-                            // 4. CÓDIGOS DE BARRAS / QR INDEPENDIENTE
-                            val isBarcodesActive = uiState.activeAiMode == ActiveAiMode.BARCODES
-                            IconButton(
-                                onClick = { viewModel.onEvent(ViewerEvent.TriggerBarcodeScanning(currentPhoto.uri)) },
-                                modifier = Modifier.minimumInteractiveComponentSize()
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.QrCode,
-                                    contentDescription = "Codigos QR",
-                                    tint = if (isBarcodesActive) Color(0xFFFF9100) else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-
-                            // 5. ENTIDADES INDEPENDIENTE
-                            val isEntitiesActive = uiState.activeAiMode == ActiveAiMode.ENTITIES
-                            IconButton(
-                                onClick = { viewModel.onEvent(ViewerEvent.TriggerEntityExtraction(currentPhoto.uri)) },
-                                modifier = Modifier.minimumInteractiveComponentSize()
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Link,
-                                    contentDescription = "Entidades",
-                                    tint = if (isEntitiesActive) Color(0xFF7C4DFF) else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-
-                            // Separador Vertical
-                            VerticalDivider(
-                                modifier = Modifier
-                                    .height(26.dp)
-                                    .padding(horizontal = 2.dp),
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
-                            )
-
-                            // 6. BOTÓN SEPARADO: ANÁLISIS MULTIMODAL COMPLETO (TODA LA IMAGEN)
                             FilledTonalButton(
-                                onClick = {
-                                    if (uiState.multimodalMetadata?.isEnriched == true) {
-                                        viewModel.onEvent(ViewerEvent.ToggleMultimodalDetailsSheet)
-                                    } else {
-                                        viewModel.onEvent(ViewerEvent.TriggerFullMultimodalEnrichment(currentPhoto))
-                                    }
-                                },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                shape = CircleShape
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.AutoAwesome,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = if (uiState.multimodalMetadata?.isEnriched == true) "Ver Datos" else "Completo",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-
-                            // 7. BOTÓN PARA INDEXAR O DESINDEXAR IMAGEN INDIVIDUAL
-                            FilledTonalButton(
-                                onClick = {
-                                    if (uiState.isPhotoIndexed) {
-                                        viewModel.onEvent(ViewerEvent.UnindexCurrentPhoto(currentPhoto.id))
-                                    } else {
-                                        viewModel.onEvent(ViewerEvent.IndexCurrentPhoto(currentPhoto))
-                                    }
-                                },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                onClick = { viewModel.onEvent(ViewerEvent.OpenSuperResolutionSheet) },
                                 shape = CircleShape,
-                                colors = if (uiState.isPhotoIndexed) {
-                                    ButtonDefaults.filledTonalButtonColors(
-                                        containerColor = MaterialTheme.colorScheme.errorContainer,
-                                        contentColor = MaterialTheme.colorScheme.onErrorContainer
-                                    )
-                                } else {
-                                    ButtonDefaults.filledTonalButtonColors(
-                                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                                    )
-                                }
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
                             ) {
                                 Icon(
-                                    imageVector = if (uiState.isPhotoIndexed) Icons.Default.LayersClear else Icons.Default.AddPhotoAlternate,
+                                    imageVector = Icons.Rounded.HighQuality,
                                     contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
-                                Spacer(modifier = Modifier.width(4.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = if (uiState.isPhotoIndexed) "Desindexar" else "Indexar",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    text = "Super Resolución",
+                                    style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.SemiBold
                                 )
                             }
 
-                            // 8. BOTÓN PARA SALIR DEL MODO IA
                             FilledTonalIconButton(
                                 onClick = { viewModel.onEvent(ViewerEvent.CloseAiMode) },
-                                modifier = Modifier.size(34.dp)
+                                modifier = Modifier.size(40.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = "Cerrar modo IA",
-                                    modifier = Modifier.size(16.dp)
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Cerrar menú IA",
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
                     } else {
-                        // Barra Estándar (Favorito, Compartir, Activar Modo IA, Eliminar, Más Opciones)
                         Row(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             val isFavorite = uiState.favoritePhotoIds.contains(currentPhoto.id)
                             val favScale by animateFloatAsState(
-                                targetValue = if (isFavorite) 1.2f else 1f,
+                                targetValue = if (isFavorite) 1.15f else 1f,
                                 animationSpec = PixelUpIAMotion.spatialFloatSpring,
-                                label = "FavScale"
+                                label = "ViewerFavScale"
                             )
 
-                            IconButton(
-                                onClick = { viewModel.onEvent(ViewerEvent.ToggleFavorite(currentPhoto.id)) },
-                                modifier = Modifier
-                                    .scale(favScale)
-                                    .minimumInteractiveComponentSize()
-                            ) {
-                                Icon(
-                                    imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
-                                    contentDescription = "Favorito",
-                                    tint = if (isFavorite) Color(0xFFE91E63) else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                            ViewerDockAction(
+                                icon = if (isFavorite) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                                label = "Favorito",
+                                iconTint = if (isFavorite) Color(0xFFE91E63) else MaterialTheme.colorScheme.onSurface,
+                                iconModifier = Modifier.scale(favScale),
+                                onClick = { viewModel.onEvent(ViewerEvent.ToggleFavorite(currentPhoto.id)) }
+                            )
 
-                            IconButton(
-                                onClick = { sharePhotos(context, listOf(currentPhoto)) },
-                                modifier = Modifier.minimumInteractiveComponentSize()
-                            ) {
-                                Icon(
-                                    Icons.Default.Share,
-                                    contentDescription = "Compartir",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                            ViewerDockAction(
+                                icon = Icons.Rounded.Tune,
+                                label = "Editar",
+                                onClick = { viewModel.onEvent(ViewerEvent.OpenEditor) }
+                            )
 
-                            // Botón de IA: Al presionarlo, transmuta la píldora por las funciones de IA
-                            IconButton(
-                                onClick = { viewModel.onEvent(ViewerEvent.ToggleAiMode) },
-                                modifier = Modifier.minimumInteractiveComponentSize()
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.AutoAwesome,
-                                    contentDescription = "Activar funciones IA",
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                            }
+                            ViewerDockAction(
+                                icon = Icons.Rounded.AutoAwesome,
+                                label = "IA",
+                                highlighted = true,
+                                onClick = { viewModel.onEvent(ViewerEvent.ToggleAiMode) }
+                            )
 
-                            IconButton(
-                                onClick = { showInfoSheet = true },
-                                modifier = Modifier.minimumInteractiveComponentSize()
-                            ) {
-                                Icon(
-                                    Icons.Default.Info,
-                                    contentDescription = "Informacion",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-
-                            IconButton(
-                                onClick = { viewModel.onEvent(ViewerEvent.RequestDelete(currentPhoto)) },
-                                modifier = Modifier.minimumInteractiveComponentSize()
-                            ) {
-                                Icon(
-                                    Icons.Default.Delete,
-                                    contentDescription = "Eliminar",
-                                    tint = MaterialTheme.colorScheme.error
-                                )
-                            }
-
-                            Box {
-                                IconButton(
-                                    onClick = { showMoreMenu = true },
-                                    modifier = Modifier.minimumInteractiveComponentSize()
-                                ) {
-                                    Icon(
-                                        Icons.Default.MoreVert,
-                                        contentDescription = "Mas opciones",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                DropdownMenu(
-                                    expanded = showMoreMenu,
-                                    onDismissRequest = { showMoreMenu = false },
-                                    modifier = Modifier.background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                                ) {
-                                    DropdownMenuItem(
-                                        text = { Text("Mover a carpeta") },
-                                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.DriveFileMove, contentDescription = null) },
-                                        onClick = {
-                                            showMoreMenu = false
-                                            viewModel.onEvent(ViewerEvent.RequestMove(currentPhoto))
-                                        },
-                                        modifier = Modifier.minimumInteractiveComponentSize()
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Copiar a carpeta") },
-                                        leadingIcon = { Icon(Icons.Default.FileCopy, contentDescription = null) },
-                                        onClick = {
-                                            showMoreMenu = false
-                                            viewModel.onEvent(ViewerEvent.RequestCopy(currentPhoto))
-                                        },
-                                        modifier = Modifier.minimumInteractiveComponentSize()
-                                    )
-                                    HorizontalDivider()
-                                    if (uiState.isPhotoIndexed) {
-                                        DropdownMenuItem(
-                                            text = { Text("Desindexar de IA") },
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = Icons.Default.LayersClear,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.error
-                                                )
-                                            },
-                                            onClick = {
-                                                showMoreMenu = false
-                                                viewModel.onEvent(ViewerEvent.UnindexCurrentPhoto(currentPhoto.id))
-                                            },
-                                            modifier = Modifier.minimumInteractiveComponentSize()
-                                        )
-                                    } else {
-                                        DropdownMenuItem(
-                                            text = { Text("Indexar con IA") },
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = Icons.Default.AutoAwesome,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.primary
-                                                )
-                                            },
-                                            onClick = {
-                                                showMoreMenu = false
-                                                viewModel.onEvent(ViewerEvent.IndexCurrentPhoto(currentPhoto))
-                                            },
-                                            modifier = Modifier.minimumInteractiveComponentSize()
-                                        )
-                                    }
-                                }
-                            }
+                            ViewerDockAction(
+                                icon = Icons.Outlined.Share,
+                                label = "Compartir",
+                                onClick = { sharePhotos(context, listOf(currentPhoto)) }
+                            )
                         }
                     }
                 }
@@ -722,178 +568,156 @@ fun ViewerScreen(
             hostState = snackbarHostState,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 96.dp)
+                .navigationBarsPadding()
+                .padding(bottom = 94.dp)
         )
     }
 }
 
 @Composable
-fun ZoomableImage(
-    photo: Photo,
-    onTap: () -> Unit,
-    onSwipeUp: () -> Unit,
-    onZoomChanged: (Float) -> Unit,
-    isAiOverlayActive: Boolean = false
+private fun ViewerDockAction(
+    icon: ImageVector,
+    label: String,
+    highlighted: Boolean = false,
+    iconTint: Color? = null,
+    iconModifier: Modifier = Modifier,
+    onClick: () -> Unit
 ) {
-    val coroutineScope = rememberCoroutineScope()
-    val scale = remember { Animatable(1f) }
-    val offsetX = remember { Animatable(0f) }
-    val offsetY = remember { Animatable(0f) }
-
-    LaunchedEffect(isAiOverlayActive) {
-        if (isAiOverlayActive) {
-            onZoomChanged(1f)
-            scale.animateTo(1f, animationSpec = PixelUpIAMotion.spatialFloatSpring)
-            offsetX.animateTo(0f, animationSpec = PixelUpIAMotion.spatialFloatSpring)
-            offsetY.animateTo(0f, animationSpec = PixelUpIAMotion.spatialFloatSpring)
-        }
+    val containerColor = if (highlighted) {
+        MaterialTheme.colorScheme.primaryContainer
+    } else {
+        Color.Transparent
+    }
+    val contentColor = if (highlighted) {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurface
     }
 
-    var containerSize by remember { mutableStateOf(IntSize.Zero) }
-
-    BoxWithConstraints(
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = containerColor,
+        contentColor = contentColor,
         modifier = Modifier
-            .fillMaxSize()
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onTap = { onTap() },
-                    onDoubleTap = {
-                        coroutineScope.launch {
-                            val targetScale = if (scale.value > 1f) 1f else 3f
-                            onZoomChanged(targetScale)
-                            launch { scale.animateTo(targetScale, animationSpec = PixelUpIAMotion.spatialFloatSpring) }
-                            launch { offsetX.animateTo(0f, animationSpec = PixelUpIAMotion.spatialFloatSpring) }
-                            launch { offsetY.animateTo(0f, animationSpec = PixelUpIAMotion.spatialFloatSpring) }
-                        }
-                    }
-                )
-            }
-            .pointerInput(Unit) {
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
-                    do {
-                        val event = awaitPointerEvent()
-                        val pointers = event.changes.size
-                        val zoom = event.calculateZoom()
-                        val pan = event.calculatePan()
-
-                        if (pointers >= 2 || scale.value > 1.05f) {
-                            if (zoom != 1f || pan != Offset.Zero) {
-                                event.changes.forEach { it.consume() }
-
-                                coroutineScope.launch {
-                                    val newScale = (scale.value * zoom).coerceIn(1f, 5f)
-                                    scale.snapTo(newScale)
-                                    onZoomChanged(newScale)
-
-                                    if (newScale > 1f) {
-                                        val scaledWidth = containerSize.width * newScale
-                                        val scaledHeight = containerSize.height * newScale
-                                        val maxOffsetX = (scaledWidth - containerSize.width).coerceAtLeast(0f) / 2f
-                                        val maxOffsetY = (scaledHeight - containerSize.height).coerceAtLeast(0f) / 2f
-
-                                        offsetX.snapTo((offsetX.value + pan.x).coerceIn(-maxOffsetX, maxOffsetX))
-                                        offsetY.snapTo((offsetY.value + pan.y).coerceIn(-maxOffsetY, maxOffsetY))
-                                    } else {
-                                        offsetX.snapTo(0f)
-                                        offsetY.snapTo(0f)
-                                    }
-                                }
-                            }
-                        } else if (pointers == 1 && scale.value <= 1.05f) {
-                            val change = event.changes.first()
-                            val dragY = change.position.y - change.previousPosition.y
-                            val dragX = change.position.x - change.previousPosition.x
-
-                            if (dragY < -25f && Math.abs(dragY) > Math.abs(dragX) * 2) {
-                                onSwipeUp()
-                                change.consume()
-                                break
-                            }
-                        }
-                    } while (event.changes.any { it.pressed })
-                }
-            },
-        contentAlignment = Alignment.Center
+            .clip(RoundedCornerShape(20.dp))
+            .clickable(role = Role.Button, onClick = onClick)
     ) {
-        containerSize = IntSize(constraints.maxWidth, constraints.maxHeight)
-
-        AsyncImage(
-            model = photo.uri,
-            contentDescription = photo.name,
-            contentScale = ContentScale.Fit,
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer(
-                    scaleX = scale.value,
-                    scaleY = scale.value,
-                    translationX = offsetX.value,
-                    translationY = offsetY.value
-                )
-        )
-    }
-}
-
-@Composable
-fun PhotoMetadataPanel(photo: Photo) {
-    val dateString = remember(photo.dateTaken) {
-        val dateFormatter = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
-        dateFormatter.format(Date(photo.dateTaken))
-    }
-    val sizeInMb = photo.size / (1024f * 1024f)
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        Text(
-            text = "Detalles de la imagen",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold
-        )
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-        MetadataRow(Icons.Default.Image, "Nombre", photo.name)
-        MetadataRow(Icons.Default.DateRange, "Fecha", dateString)
-        MetadataRow(Icons.Default.Folder, "Carpeta", photo.folderName)
-        MetadataRow(Icons.Default.Storage, "Tamaño", String.format(Locale.US, "%.2f MB", sizeInMb))
-        Spacer(modifier = Modifier.height(16.dp))
-    }
-}
-
-@Composable
-fun MetadataRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, value: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Surface(
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.primaryContainer,
-            modifier = Modifier.size(40.dp)
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-        }
-        Spacer(modifier = Modifier.width(16.dp))
-        Column {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = iconTint ?: contentColor,
+                modifier = iconModifier.size(21.dp)
+            )
+            Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1
             )
-            Text(
-                text = value,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Medium
-            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SuperResolutionModelsSheet(
+    onDismiss: () -> Unit
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.HighQuality,
+                            contentDescription = null,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+                Column {
+                    Text(
+                        text = "Super Resolución IA (×4)",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Modelos preparados · Pipeline pendiente de integración",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+            SuperResolutionModel.entries.forEach { model ->
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = model.displayName,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                            ) {
+                                Text(
+                                    text = "×${model.scaleFactor}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = model.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
         }
     }
 }
