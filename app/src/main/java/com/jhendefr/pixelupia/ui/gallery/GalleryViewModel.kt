@@ -52,6 +52,7 @@ class GalleryViewModel(
     private var cachedAllAppCollections: List<SmartCollectionItem> = emptyList()
     private var cachedAllVisualCollections: List<SmartCollectionItem> = emptyList()
     private var loadDataJob: Job? = null
+    private var sortJob: Job? = null
     private var indexedFoldersJob: Job? = null
     private var clusterPhotosJob: Job? = null
     private var smartCollectionsJob: Job? = null
@@ -203,8 +204,7 @@ class GalleryViewModel(
     fun onEvent(event: GalleryEvent) {
         when (event) {
             is GalleryEvent.ChangeSortOrder -> {
-                _uiState.update { it.copy(sortOrder = event.newOrder) }
-                loadData()
+                applySortOrderInPlace(event.newOrder)
             }
             is GalleryEvent.ChangeGridColumns -> {
                 val coerced = event.columns.coerceIn(3, 5)
@@ -219,13 +219,8 @@ class GalleryViewModel(
                 val isDateSort = currentSort == com.jhendefr.pixelupia.domain.model.SortOrder.DATE_DESC ||
                     currentSort == com.jhendefr.pixelupia.domain.model.SortOrder.DATE_ASC
                 if (event.enabled && !isDateSort) {
-                    _uiState.update {
-                        it.copy(
-                            isDynamicDateLayoutEnabled = true,
-                            sortOrder = com.jhendefr.pixelupia.domain.model.SortOrder.DATE_DESC
-                        )
-                    }
-                    loadData()
+                    _uiState.update { it.copy(isDynamicDateLayoutEnabled = true) }
+                    applySortOrderInPlace(com.jhendefr.pixelupia.domain.model.SortOrder.DATE_DESC)
                 } else {
                     _uiState.update { it.copy(isDynamicDateLayoutEnabled = event.enabled) }
                 }
@@ -996,10 +991,64 @@ class GalleryViewModel(
         return _uiState.value.photos.firstOrNull { it.id == photoId }?.uri?.toString().orEmpty()
     }
 
+    private fun applySortOrderInPlace(newOrder: com.jhendefr.pixelupia.domain.model.SortOrder) {
+        val currentState = _uiState.value
+        _uiState.update { it.copy(sortOrder = newOrder) }
+        if (currentState.photos.isEmpty()) {
+            loadData()
+            return
+        }
+        sortJob?.cancel()
+        sortJob = viewModelScope.launch(Dispatchers.Default) {
+            val sortedPhotos = sortPhotosList(currentState.photos, newOrder)
+            val sortedAlbums = sortAlbumsList(currentState.albums, newOrder)
+            _uiState.update { state ->
+                if (state.sortOrder == newOrder) {
+                    state.copy(
+                        photos = sortedPhotos,
+                        albums = sortedAlbums
+                    )
+                } else {
+                    state
+                }
+            }
+        }
+    }
+
+    private fun sortPhotosList(
+        photos: List<Photo>,
+        sortOrder: com.jhendefr.pixelupia.domain.model.SortOrder
+    ): List<Photo> = when (sortOrder) {
+        com.jhendefr.pixelupia.domain.model.SortOrder.DATE_DESC -> photos.sortedByDescending { it.dateTaken }
+        com.jhendefr.pixelupia.domain.model.SortOrder.DATE_ASC -> photos.sortedBy { it.dateTaken }
+        com.jhendefr.pixelupia.domain.model.SortOrder.NAME_ASC -> photos.sortedBy { it.name.lowercase() }
+        com.jhendefr.pixelupia.domain.model.SortOrder.NAME_DESC -> photos.sortedByDescending { it.name.lowercase() }
+        com.jhendefr.pixelupia.domain.model.SortOrder.SIZE_DESC -> photos.sortedByDescending { it.size }
+        com.jhendefr.pixelupia.domain.model.SortOrder.SIZE_ASC -> photos.sortedBy { it.size }
+    }
+
+    private fun sortAlbumsList(
+        albums: List<com.jhendefr.pixelupia.domain.model.Album>,
+        sortOrder: com.jhendefr.pixelupia.domain.model.SortOrder
+    ): List<com.jhendefr.pixelupia.domain.model.Album> = when (sortOrder) {
+        com.jhendefr.pixelupia.domain.model.SortOrder.DATE_DESC -> albums.sortedByDescending { it.lastModified }
+        com.jhendefr.pixelupia.domain.model.SortOrder.DATE_ASC -> albums.sortedBy { it.lastModified }
+        com.jhendefr.pixelupia.domain.model.SortOrder.NAME_ASC -> albums.sortedBy { it.name.lowercase() }
+        com.jhendefr.pixelupia.domain.model.SortOrder.NAME_DESC -> albums.sortedByDescending { it.name.lowercase() }
+        com.jhendefr.pixelupia.domain.model.SortOrder.SIZE_DESC -> albums.sortedByDescending { it.totalSize }
+        com.jhendefr.pixelupia.domain.model.SortOrder.SIZE_ASC -> albums.sortedBy { it.totalSize }
+    }
+
     private fun loadData() {
         loadDataJob?.cancel()
         loadDataJob = viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            val shouldShowLoading = _uiState.value.photos.isEmpty()
+            _uiState.update {
+                it.copy(
+                    isLoading = shouldShowLoading,
+                    errorMessage = null
+                )
+            }
 
             combine(
                 getPhotosUseCase(_uiState.value.sortOrder),

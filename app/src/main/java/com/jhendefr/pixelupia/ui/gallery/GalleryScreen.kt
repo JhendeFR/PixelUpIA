@@ -49,12 +49,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
-import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
-import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FileCopy
@@ -69,8 +67,6 @@ import androidx.compose.material.icons.filled.Portrait
 import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.SortByAlpha
-import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.outlined.AddToPhotos
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Delete
@@ -84,6 +80,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -97,6 +94,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -111,10 +109,12 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -125,8 +125,16 @@ import coil.compose.AsyncImage
 import com.jhendefr.pixelupia.domain.model.Album
 import com.jhendefr.pixelupia.domain.model.Photo
 import com.jhendefr.pixelupia.domain.model.SortOrder
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.DataUsage
+import androidx.compose.material.icons.rounded.FileCopy
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.SortByAlpha
 import com.jhendefr.pixelupia.ui.common.ConfirmDeleteDialog
 import com.jhendefr.pixelupia.ui.common.FolderPickerDialog
+import com.jhendefr.pixelupia.ui.common.PixelUpLogoIcon
 import com.jhendefr.pixelupia.ui.gallery.components.CreateFromSelectionSheet
 import com.jhendefr.pixelupia.ui.gallery.components.DynamicPhotoTimeline
 import com.jhendefr.pixelupia.ui.gallery.components.GalleryOptionsMenu
@@ -138,13 +146,19 @@ import java.util.ArrayList
 fun GalleryScreen(
     viewModel: GalleryViewModel,
     onPhotoClick: (Photo, Boolean, String?) -> Unit = { _, _, _ -> },
-    onAlbumClick: (Album) -> Unit = {}
+    onAlbumClick: (Album) -> Unit = {},
+    onAboutClick: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     var showOptionsMenu by remember { mutableStateOf(false) }
     val photosTimelineState = rememberLazyListState()
+    val topBarScrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior(rememberTopAppBarState())
+
+    LaunchedEffect(uiState.isSelectionMode, uiState.selectedTab) {
+        topBarScrollBehavior.state.heightOffset = 0f
+    }
 
     // Manejo de retroceso nativo de Android
     BackHandler(enabled = uiState.isSelectionMode) {
@@ -249,7 +263,7 @@ fun GalleryScreen(
         )
     }
 
-    // Hoja inferior Material 3 para crear recuerdo manual o guardar en album desde seleccion multiple
+    // Hoja inferior Material 3 para crear recuerdo manual desde seleccion multiple
     if (uiState.showCreateFromSelectionSheet && uiState.selectedPhotoIds.isNotEmpty()) {
         CreateFromSelectionSheet(
             selectedPhotos = uiState.selectedPhotos,
@@ -260,8 +274,6 @@ fun GalleryScreen(
             onAddToExistingMemory = { storyId, ids ->
                 viewModel.onEvent(GalleryEvent.AddSelectedPhotosToExistingStory(storyId, ids))
             },
-            onMoveToAlbum = { viewModel.onEvent(GalleryEvent.RequestMoveSelected) },
-            onCopyToAlbum = { viewModel.onEvent(GalleryEvent.RequestCopySelected) },
             onDismiss = { viewModel.onEvent(GalleryEvent.ToggleCreateFromSelectionSheet(false)) }
         )
     }
@@ -336,6 +348,11 @@ fun GalleryScreen(
     }
 
     Scaffold(
+        modifier = if (!uiState.isSelectionMode) {
+            Modifier.nestedScroll(topBarScrollBehavior.nestedScrollConnection)
+        } else {
+            Modifier
+        },
         containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
         snackbarHost = {
             SnackbarHost(
@@ -396,15 +413,41 @@ fun GalleryScreen(
                 } else {
                     TopAppBar(
                         title = {
-                            Text(
-                                text = when (uiState.selectedTab) {
-                                    GalleryTab.PHOTOS -> "PixelUp IA"
-                                    GalleryTab.ALBUMS -> "Álbumes"
-                                    GalleryTab.SMART_AI -> "SnapVault IA"
-                                },
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold
-                            )
+                            if (uiState.selectedTab == GalleryTab.PHOTOS) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable(role = Role.Button, onClick = onAboutClick)
+                                        .semantics {
+                                            contentDescription = "PixelUp IA, ver información de la aplicación"
+                                        }
+                                        .padding(horizontal = 4.dp, vertical = 6.dp)
+                                ) {
+                                    PixelUpLogoIcon(
+                                        size = 32.dp,
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Text(
+                                        text = "PixelUp IA",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = when (uiState.selectedTab) {
+                                        GalleryTab.PHOTOS -> "PixelUp IA"
+                                        GalleryTab.ALBUMS -> "Álbumes"
+                                        GalleryTab.SMART_AI -> "SnapVault IA"
+                                    },
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         },
                         actions = {
                             if (uiState.selectedTab != GalleryTab.SMART_AI) {
@@ -439,8 +482,10 @@ fun GalleryScreen(
                             }
                         },
                         colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest
-                        )
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                            scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        ),
+                        scrollBehavior = topBarScrollBehavior
                     )
                 }
             }
@@ -833,12 +878,9 @@ private fun BatchSelectionFloatingToolbar(
                     onClick = onRequestDelete
                 )
             } else {
-                // Acciones por lotes principales de la pantalla Fotos
-                LabeledBatchAction(
-                    icon = Icons.Outlined.Share,
-                    label = "Compartir",
-                    onClick = onShare
-                )
+                // Acciones por lotes principales de la pantalla Fotos: Crear, Compartir, Eliminar y Mas
+                var showMoreBatchMenu by remember { mutableStateOf(false) }
+
                 LabeledBatchAction(
                     icon = Icons.Outlined.AddToPhotos,
                     label = "Crear",
@@ -846,9 +888,9 @@ private fun BatchSelectionFloatingToolbar(
                     onClick = onOpenCreateSheet
                 )
                 LabeledBatchAction(
-                    icon = Icons.AutoMirrored.Outlined.DriveFileMove,
-                    label = "Mover",
-                    onClick = onRequestMove
+                    icon = Icons.Outlined.Share,
+                    label = "Compartir",
+                    onClick = onShare
                 )
                 LabeledBatchAction(
                     icon = Icons.Outlined.Delete,
@@ -856,6 +898,76 @@ private fun BatchSelectionFloatingToolbar(
                     destructive = true,
                     onClick = onRequestDelete
                 )
+                Box {
+                    LabeledBatchAction(
+                        icon = Icons.Rounded.MoreVert,
+                        label = "Más",
+                        onClick = { showMoreBatchMenu = true }
+                    )
+                    DropdownMenu(
+                        expanded = showMoreBatchMenu,
+                        onDismissRequest = { showMoreBatchMenu = false },
+                        shape = RoundedCornerShape(20.dp),
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Mover", fontWeight = FontWeight.Medium) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.DriveFileMove,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            },
+                            onClick = {
+                                showMoreBatchMenu = false
+                                onRequestMove()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Copiar", fontWeight = FontWeight.Medium) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.FileCopy,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            },
+                            onClick = {
+                                showMoreBatchMenu = false
+                                onRequestCopy()
+                            }
+                        )
+                        HorizontalDivider(
+                            modifier = Modifier.padding(vertical = 4.dp),
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                        )
+                        DropdownMenuItem(
+                            enabled = false,
+                            text = {
+                                Column {
+                                    Text(
+                                        text = "Analizar con IA",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Text(
+                                        text = "Próximamente",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                                    )
+                                }
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = null
+                                )
+                            },
+                            onClick = {}
+                        )
+                    }
+                }
             }
         }
     }
@@ -1263,39 +1375,37 @@ fun SortMenu(
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
-        modifier = Modifier.background(MaterialTheme.colorScheme.surfaceContainerHighest)
+        shape = RoundedCornerShape(20.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
     ) {
         SortMenuItem(
             label = "Fecha",
-            categoryIcon = Icons.Default.DateRange,
+            categoryIcon = Icons.Rounded.CalendarMonth,
             isSelected = currentOrder == SortOrder.DATE_DESC || currentOrder == SortOrder.DATE_ASC,
             isDesc = currentOrder == SortOrder.DATE_DESC,
             onClick = {
                 val next = if (currentOrder == SortOrder.DATE_DESC) SortOrder.DATE_ASC else SortOrder.DATE_DESC
                 onSortChange(next)
-                onDismiss()
             }
         )
         SortMenuItem(
             label = "Nombre",
-            categoryIcon = Icons.Default.SortByAlpha,
+            categoryIcon = Icons.Rounded.SortByAlpha,
             isSelected = currentOrder == SortOrder.NAME_ASC || currentOrder == SortOrder.NAME_DESC,
             isDesc = currentOrder == SortOrder.NAME_DESC,
             onClick = {
                 val next = if (currentOrder == SortOrder.NAME_ASC) SortOrder.NAME_DESC else SortOrder.NAME_ASC
                 onSortChange(next)
-                onDismiss()
             }
         )
         SortMenuItem(
             label = "Tamaño",
-            categoryIcon = Icons.Default.Storage,
+            categoryIcon = Icons.Rounded.DataUsage,
             isSelected = currentOrder == SortOrder.SIZE_DESC || currentOrder == SortOrder.SIZE_ASC,
             isDesc = currentOrder == SortOrder.SIZE_DESC,
             onClick = {
                 val next = if (currentOrder == SortOrder.SIZE_DESC) SortOrder.SIZE_ASC else SortOrder.SIZE_DESC
                 onSortChange(next)
-                onDismiss()
             }
         )
     }
@@ -1330,8 +1440,8 @@ fun SortMenuItem(
                     label = "arrowRotation"
                 )
                 Icon(
-                    imageVector = Icons.Default.ArrowDownward,
-                    contentDescription = null,
+                    imageVector = Icons.Rounded.ArrowDownward,
+                    contentDescription = if (isDesc) "Descendente" else "Ascendente",
                     modifier = Modifier.rotate(rotation),
                     tint = contentColor
                 )

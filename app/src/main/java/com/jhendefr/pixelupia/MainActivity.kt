@@ -33,6 +33,7 @@ import com.jhendefr.pixelupia.data.repository.MediaRepositoryImpl
 import com.jhendefr.pixelupia.data.repository.SmartPhotoRepositoryImpl
 import com.jhendefr.pixelupia.data.worker.WorkManagerScheduler
 import com.jhendefr.pixelupia.domain.usecase.*
+import com.jhendefr.pixelupia.ui.about.AboutScreen
 import com.jhendefr.pixelupia.ui.gallery.AlbumDetailScreen
 import com.jhendefr.pixelupia.ui.gallery.AlbumDetailViewModel
 import com.jhendefr.pixelupia.ui.gallery.GalleryEvent
@@ -194,7 +195,17 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onAlbumClick = { album ->
                                     navController.navigate("album_detail/${Uri.encode(album.name)}")
+                                },
+                                onAboutClick = {
+                                    navController.navigate("about")
                                 }
+                            )
+                        }
+
+                        // 1.5. Informacion de la App
+                        composable("about") {
+                            AboutScreen(
+                                onBackClick = { navController.popBackStack() }
                             )
                         }
 

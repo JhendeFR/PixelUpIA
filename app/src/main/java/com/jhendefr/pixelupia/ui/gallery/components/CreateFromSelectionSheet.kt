@@ -16,10 +16,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.CreateNewFolder
-import androidx.compose.material.icons.outlined.FileCopy
 import androidx.compose.material.icons.outlined.PhotoAlbum
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -58,8 +56,8 @@ private enum class BatchCreateMode {
 }
 
 /**
- * Hoja inferior Material 3 para crear un recuerdo manual, anadir a uno existente
- * o guardar/crear un album (carpeta) directamente desde las fotos seleccionadas.
+ * Hoja inferior Material 3 enfocada exclusivamente en la creacion a partir
+ * de las fotos seleccionadas: crear un recuerdo manual o anadirlas a uno existente.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -68,12 +66,14 @@ fun CreateFromSelectionSheet(
     existingStories: List<MemoryStoryEntity>,
     onCreateManualMemory: (title: String, photoIds: List<Long>) -> Unit,
     onAddToExistingMemory: (storyId: Long, photoIds: List<Long>) -> Unit,
-    onMoveToAlbum: () -> Unit,
-    onCopyToAlbum: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var mode by remember { mutableStateOf(BatchCreateMode.MENU) }
+    var mode by remember(existingStories.isEmpty()) {
+        mutableStateOf(
+            if (existingStories.isEmpty()) BatchCreateMode.NEW_MEMORY else BatchCreateMode.MENU
+        )
+    }
     var memoryTitle by remember { mutableStateOf("") }
     val selectedIds = remember(selectedPhotos) { selectedPhotos.map { it.id } }
 
@@ -89,11 +89,10 @@ fun CreateFromSelectionSheet(
                 .navigationBarsPadding()
                 .padding(bottom = 20.dp)
         ) {
-            // Encabezado con resumen y miniaturas de la seleccion
             Column(modifier = Modifier.padding(horizontal = 24.dp)) {
                 Text(
                     text = when (mode) {
-                        BatchCreateMode.MENU -> "Crear o guardar selección"
+                        BatchCreateMode.MENU -> "Crear recuerdo"
                         BatchCreateMode.NEW_MEMORY -> "Nuevo recuerdo manual"
                         BatchCreateMode.PICK_EXISTING_MEMORY -> "Añadir a un recuerdo"
                     },
@@ -158,75 +157,25 @@ fun CreateFromSelectionSheet(
                         modifier = Modifier.clickable { mode = BatchCreateMode.NEW_MEMORY }
                     )
 
-                    if (existingStories.isNotEmpty()) {
-                        ListItem(
-                            headlineContent = {
-                                Text(
-                                    text = "Añadir a un recuerdo existente",
-                                    fontWeight = FontWeight.Medium
-                                )
-                            },
-                            supportingContent = {
-                                Text("Incluye la selección en uno de tus ${existingStories.size} recuerdos")
-                            },
-                            leadingContent = {
-                                Icon(
-                                    imageVector = Icons.Outlined.PhotoAlbum,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                            },
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                            modifier = Modifier.clickable { mode = BatchCreateMode.PICK_EXISTING_MEMORY }
-                        )
-                    }
-
                     ListItem(
                         headlineContent = {
                             Text(
-                                text = "Copiar a un álbum o crear carpeta",
+                                text = "Añadir a un recuerdo existente",
                                 fontWeight = FontWeight.Medium
                             )
                         },
                         supportingContent = {
-                            Text("Mantiene los originales y crea una copia en la carpeta destino")
+                            Text("Incluye la selección en uno de tus ${existingStories.size} recuerdos")
                         },
                         leadingContent = {
                             Icon(
-                                imageVector = Icons.Outlined.FileCopy,
+                                imageVector = Icons.Outlined.PhotoAlbum,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.secondary
+                                tint = MaterialTheme.colorScheme.primary
                             )
                         },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        modifier = Modifier.clickable {
-                            onDismiss()
-                            onCopyToAlbum()
-                        }
-                    )
-
-                    ListItem(
-                        headlineContent = {
-                            Text(
-                                text = "Mover a un álbum o carpeta nueva",
-                                fontWeight = FontWeight.Medium
-                            )
-                        },
-                        supportingContent = {
-                            Text("Traslada los archivos seleccionados a otra carpeta del dispositivo")
-                        },
-                        leadingContent = {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.DriveFileMove,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.secondary
-                            )
-                        },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        modifier = Modifier.clickable {
-                            onDismiss()
-                            onMoveToAlbum()
-                        }
+                        modifier = Modifier.clickable { mode = BatchCreateMode.PICK_EXISTING_MEMORY }
                     )
                 }
 
@@ -252,13 +201,16 @@ fun CreateFromSelectionSheet(
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             OutlinedButton(
-                                onClick = { mode = BatchCreateMode.MENU },
+                                onClick = {
+                                    if (existingStories.isEmpty()) onDismiss()
+                                    else mode = BatchCreateMode.MENU
+                                },
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(48.dp),
                                 shape = RoundedCornerShape(14.dp)
                             ) {
-                                Text("Volver")
+                                Text(if (existingStories.isEmpty()) "Cancelar" else "Volver")
                             }
                             Button(
                                 onClick = {

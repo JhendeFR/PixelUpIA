@@ -16,7 +16,7 @@ android {
 
     defaultConfig {
         applicationId = "com.jhendefr.pixelupia"
-        minSdk = 24
+        minSdk = 26
         targetSdk = 36
         versionCode = ciVersionCode ?: 2
         versionName = ciVersionName ?: "1.1.0"
@@ -80,10 +80,8 @@ kotlin {
 }
 
 dependencies {
-    // TensorFlow Lite
-    implementation(libs.tensorflow.lite)
-    implementation(libs.tensorflow.lite.gpu)
-    implementation(libs.tensorflow.lite.support)
+    // LiteRT (16 KB page size compatible successor to TensorFlow Lite)
+    implementation(libs.litert)
 
     // Coil
     implementation(libs.coil.compose)
