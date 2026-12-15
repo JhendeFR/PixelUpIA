@@ -54,7 +54,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FileCopy
-import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
@@ -67,7 +66,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -75,7 +73,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -101,10 +98,15 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jhendefr.pixelupia.domain.model.Photo
-import com.jhendefr.pixelupia.domain.model.SuperResolutionModel
+import com.jhendefr.pixelupia.domain.usecase.RunSuperResolutionUseCase
 import com.jhendefr.pixelupia.domain.usecase.SaveEditedPhotoUseCase
+import com.jhendefr.pixelupia.ui.common.AnimatedSuperResolutionIcon
 import com.jhendefr.pixelupia.ui.common.ConfirmDeleteDialog
 import com.jhendefr.pixelupia.ui.common.FolderPickerDialog
+import com.jhendefr.pixelupia.ui.common.SuperResolutionCompareDialog
+import com.jhendefr.pixelupia.ui.common.SuperResolutionOptionsSheet
+import com.jhendefr.pixelupia.ui.common.SuperResolutionProgressDialog
+import com.jhendefr.pixelupia.ui.editor.EditorTool
 import com.jhendefr.pixelupia.ui.editor.PhotoEditorScreen
 import com.jhendefr.pixelupia.ui.editor.PhotoEditorViewModel
 import com.jhendefr.pixelupia.ui.gallery.sharePhotos
@@ -120,6 +122,7 @@ import java.util.Locale
 fun ViewerScreen(
     viewModel: ViewerViewModel,
     saveEditedPhotoUseCase: SaveEditedPhotoUseCase,
+    runSuperResolutionUseCase: RunSuperResolutionUseCase,
     isFromAi: Boolean = false,
     onSearchSuggestion: ((String) -> Unit)? = null,
     onBackClick: () -> Unit
@@ -216,14 +219,16 @@ fun ViewerScreen(
 
     // Editor de Fotos a pantalla completa
     if (uiState.isEditorOpen) {
+        val editorKey = "editor_${currentPhoto.id}_${uiState.editorInitialEnhancedOutput?.enhancedCachePath ?: "orig"}"
         val editorViewModel: PhotoEditorViewModel = viewModel(
-            key = "editor_${currentPhoto.id}",
+            key = editorKey,
             factory = object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>): T {
                     return PhotoEditorViewModel(
                         context = context.applicationContext,
-                        saveEditedPhotoUseCase = saveEditedPhotoUseCase
+                        saveEditedPhotoUseCase = saveEditedPhotoUseCase,
+                        runSuperResolutionUseCase = runSuperResolutionUseCase
                     ) as T
                 }
             }
@@ -231,6 +236,8 @@ fun ViewerScreen(
         PhotoEditorScreen(
             photo = currentPhoto,
             viewModel = editorViewModel,
+            initialTool = uiState.editorInitialTool,
+            initialEnhancedOutput = uiState.editorInitialEnhancedOutput,
             onClose = { viewModel.onEvent(ViewerEvent.CloseEditor) },
             onSaved = { msg, overwritten ->
                 viewModel.onEvent(ViewerEvent.OnEditorSaved(msg, overwritten))
@@ -276,10 +283,45 @@ fun ViewerScreen(
         )
     }
 
-    // Hoja informativa de Super-Resolucion (modelos ya integrados, pipeline en la siguiente fase)
-    if (uiState.showSuperResolutionSheet) {
-        SuperResolutionModelsSheet(
+    // Hoja de configuracion de Super-Resolucion (Caso A / Caso B + Estandar / Maxima calidad)
+    val srPlan = uiState.superResolutionPlan
+    if (uiState.showSuperResolutionSheet && srPlan != null) {
+        SuperResolutionOptionsSheet(
+            plan = srPlan,
+            isFromCrop = false,
+            onRunModel = { model, strategy ->
+                viewModel.onEvent(
+                    ViewerEvent.RunFullImageSuperResolution(
+                        photo = currentPhoto,
+                        model = model,
+                        strategy = strategy
+                    )
+                )
+            },
+            onCropDetailInEditor = {
+                viewModel.onEvent(ViewerEvent.OpenEditor(initialTool = EditorTool.GEOMETRY))
+            },
             onDismiss = { viewModel.onEvent(ViewerEvent.DismissSuperResolutionSheet) }
+        )
+    }
+
+    // Progreso determinista de inferencia Real-ESRGAN por mosaicos
+    if (uiState.isRunningSuperResolution) {
+        SuperResolutionProgressDialog(
+            model = uiState.activeSrModel,
+            progress = uiState.srProgress,
+            onCancel = { viewModel.onEvent(ViewerEvent.CancelSuperResolution) }
+        )
+    }
+
+    // Comparador interactivo Antes / Despues de imagen completa
+    val srCompareOutput = uiState.srCompareOutput
+    if (srCompareOutput != null) {
+        SuperResolutionCompareDialog(
+            output = srCompareOutput,
+            primaryActionLabel = "Guardar copia",
+            onPrimaryAction = { viewModel.onEvent(ViewerEvent.SaveSuperResolutionCopy(currentPhoto)) },
+            onDismiss = { viewModel.onEvent(ViewerEvent.DismissSuperResolutionCompare) }
         )
     }
 
@@ -499,16 +541,12 @@ fun ViewerScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             FilledTonalButton(
-                                onClick = { viewModel.onEvent(ViewerEvent.OpenSuperResolutionSheet) },
+                                onClick = { viewModel.onEvent(ViewerEvent.OpenSuperResolutionSheet(currentPhoto)) },
                                 shape = CircleShape,
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.HighQuality,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
+                                AnimatedSuperResolutionIcon(sizeDp = 18)
+                                Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = "Super Resolución",
                                     style = MaterialTheme.typography.labelLarge,
@@ -552,7 +590,7 @@ fun ViewerScreen(
                             ViewerDockAction(
                                 icon = Icons.Rounded.Tune,
                                 label = "Editar",
-                                onClick = { viewModel.onEvent(ViewerEvent.OpenEditor) }
+                                onClick = { viewModel.onEvent(ViewerEvent.OpenEditor()) }
                             )
 
                             ViewerAnimatedAiAction(
@@ -720,101 +758,3 @@ private fun ViewerAnimatedAiAction(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun SuperResolutionModelsSheet(
-    onDismiss: () -> Unit
-) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 24.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.size(44.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.HighQuality,
-                            contentDescription = null,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-                }
-                Column {
-                    Text(
-                        text = "Super Resolución IA (×4)",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = "Modelos preparados · Pipeline pendiente de integración",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-            SuperResolutionModel.entries.forEach { model ->
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = model.displayName,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.secondaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                            ) {
-                                Text(
-                                    text = "×${model.scaleFactor}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                        Text(
-                            text = model.description,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-        }
-    }
-}

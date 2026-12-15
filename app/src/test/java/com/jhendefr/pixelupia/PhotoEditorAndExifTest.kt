@@ -109,8 +109,16 @@ class PhotoEditorAndExifTest {
             SuperResolutionModel.GENERAL_X4V3.assetPath
         )
         assertEquals(
-            "models/super_resolution/real_esrgan_x4plus.tflite",
-            SuperResolutionModel.X4_PLUS.assetPath
+            "models/super_resolution/4x_ultrasharp.tflite",
+            SuperResolutionModel.ULTRA_SHARP.assetPath
         )
+        assertEquals(
+            "models/super_resolution/4x_ultrasharp_metadata.json",
+            SuperResolutionModel.ULTRA_SHARP.metadataAssetPath
+        )
+        for (model in SuperResolutionModel.entries) {
+            assertFalse("Model description should not expose file size", model.description.contains("MB"))
+            assertFalse("Model display name should not expose x4/4x", model.displayName.lowercase().contains("4x") || model.displayName.lowercase().contains("x4"))
+        }
     }
 }

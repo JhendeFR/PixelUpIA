@@ -1,19 +1,19 @@
 {
   "aihm_version": "0.1.dev1+g9b426b594",
-  "model_id": "real_esrgan_x4plus",
-  "model_name": "Real-ESRGAN-x4plus",
+  "model_id": "4x_ultrasharp",
+  "model_name": "4x-UltraSharp",
   "runtime": "RUNTIME_TFLITE",
   "precision": "PRECISION_FLOAT",
   "tool_versions": {
-    "qairt": "2.51.0.260929181845",
+    "litert_torch": "0.11.1",
     "litert": "1.4.2"
   },
   "model_files": [
     {
-      "filename": "real_esrgan_x4plus.tflite",
+      "filename": "4x_ultrasharp.tflite",
       "inputs": [
         {
-          "name": "image",
+          "name": "serving_default_args_0",
           "shape": [
             1,
             128,
@@ -35,7 +35,7 @@
       ],
       "outputs": [
         {
-          "name": "upscaled_image",
+          "name": "serving_default_output_0_output",
           "shape": [
             1,
             512,

@@ -30,12 +30,14 @@ import com.jhendefr.pixelupia.data.ml.EntityExtractionDataSource
 import com.jhendefr.pixelupia.data.ml.FaceDetectionDataSource
 import com.jhendefr.pixelupia.data.ml.ImageLabelingDataSource
 import com.jhendefr.pixelupia.data.ml.ObjectDetectionDataSource
+import com.jhendefr.pixelupia.data.ml.SuperResolutionDataSource
 import com.jhendefr.pixelupia.data.ocr.TextRecognitionDataSource
 import com.jhendefr.pixelupia.data.repository.FavoritesRepositoryImpl
 import com.jhendefr.pixelupia.data.repository.MediaRepositoryImpl
 import com.jhendefr.pixelupia.data.repository.PhotoDetailsRepositoryImpl
 import com.jhendefr.pixelupia.data.repository.PhotoEditorRepositoryImpl
 import com.jhendefr.pixelupia.data.repository.SmartPhotoRepositoryImpl
+import com.jhendefr.pixelupia.data.repository.SuperResolutionRepositoryImpl
 import com.jhendefr.pixelupia.data.worker.WorkManagerScheduler
 import com.jhendefr.pixelupia.domain.usecase.*
 import com.jhendefr.pixelupia.ui.about.AboutScreen
@@ -72,6 +74,12 @@ class MainActivity : ComponentActivity() {
         val photoDetailsRepository = PhotoDetailsRepositoryImpl(photoExifDataSource, snapVaultDb.smartGalleryDao())
         val photoEditorStorageDataSource = PhotoEditorStorageDataSource(applicationContext)
         val photoEditorRepository = PhotoEditorRepositoryImpl(photoEditorStorageDataSource)
+        val superResolutionDataSource = SuperResolutionDataSource(applicationContext)
+        val superResolutionRepository = SuperResolutionRepositoryImpl(
+            context = applicationContext,
+            superResolutionDataSource = superResolutionDataSource,
+            storageDataSource = photoEditorStorageDataSource
+        )
         val mobileClipDataSource = com.jhendefr.pixelupia.data.ml.MobileClipEmbeddingDataSource(applicationContext)
         val smartPhotoRepository = SmartPhotoRepositoryImpl(snapVaultDb.smartGalleryDao(), mobileClipDataSource)
         val textRecognitionDataSource = TextRecognitionDataSource(applicationContext)
@@ -93,6 +101,7 @@ class MainActivity : ComponentActivity() {
         val getFavoritePhotosUseCase = GetFavoritePhotosUseCase(repository, favoritesRepository)
         val getPhotoDetailsUseCase = GetPhotoDetailsUseCase(photoDetailsRepository)
         val saveEditedPhotoUseCase = SaveEditedPhotoUseCase(photoEditorRepository)
+        val runSuperResolutionUseCase = RunSuperResolutionUseCase(superResolutionRepository)
         val searchSmartPhotosUseCase = SearchSmartPhotosUseCase(smartPhotoRepository)
         val getIndexedFoldersUseCase = GetIndexedFoldersUseCase(smartPhotoRepository)
         indexScreenshotUseCase = IndexScreenshotUseCase(textRecognitionDataSource, smartPhotoRepository)
@@ -287,6 +296,7 @@ class MainActivity : ComponentActivity() {
                                             getFavoritePhotoIdsUseCase = getFavoritePhotoIdsUseCase,
                                             toggleFavoriteUseCase = toggleFavoriteUseCase,
                                             getPhotoDetailsUseCase = getPhotoDetailsUseCase,
+                                            runSuperResolutionUseCase = runSuperResolutionUseCase,
                                             getFavoritePhotosUseCase = getFavoritePhotosUseCase,
                                             getSmartCollectionsUseCase = getSmartCollectionsUseCase,
                                             searchSmartPhotosUseCase = searchSmartPhotosUseCase,
@@ -299,6 +309,7 @@ class MainActivity : ComponentActivity() {
                             ViewerScreen(
                                 viewModel = viewerViewModel,
                                 saveEditedPhotoUseCase = saveEditedPhotoUseCase,
+                                runSuperResolutionUseCase = runSuperResolutionUseCase,
                                 isFromAi = fromAi,
                                 onSearchSuggestion = { query ->
                                     galleryViewModel.onEvent(GalleryEvent.SelectTab(GalleryTab.SMART_AI))

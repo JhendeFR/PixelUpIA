@@ -159,7 +159,7 @@ fun PhotoDetailsBottomSheet(
             // Bloque EXIF de camara
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "Datos EXIF y cámara",
+                    text = "Datos",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.primary,

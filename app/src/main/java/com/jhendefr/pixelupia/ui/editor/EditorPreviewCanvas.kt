@@ -14,6 +14,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -112,17 +113,19 @@ fun EditorPreviewCanvas(
     val latestBrushWidth by rememberUpdatedState(brushWidthFraction)
     val latestSelectedTextId by rememberUpdatedState(selectedTextId)
     val latestActiveTool by rememberUpdatedState(activeTool)
+    val latestIsComparingOriginal by rememberUpdatedState(isComparingOriginal)
 
     val activePoints = remember { mutableStateListOf<NormalizedPoint>() }
 
-    // Zoom interactivo con pinch-to-zoom dentro del editor (1x .. 4x)
-    val editorZoom = remember(bitmap) { Animatable(1f) }
-    val editorPanX = remember(bitmap) { Animatable(0f) }
-    val editorPanY = remember(bitmap) { Animatable(0f) }
+    // Zoom interactivo con pinch-to-zoom dentro del editor (1x .. 4x).
+    // Mantener instancias estables sin key(bitmap) para que pointerInput(Unit) nunca quede apuntando a Animatables obsoletos tras Super-Resolucion o Undo/Redo.
+    val editorZoom = remember { Animatable(1f) }
+    val editorPanX = remember { Animatable(0f) }
+    val editorPanY = remember { Animatable(0f) }
 
-    // Al cambiar entre Geometria (foto completa) y otras herramientas (foco en recorte), restablecer zoom suavemente
-    LaunchedEffect(activeTool) {
-        if (editorZoom.value > 1.02f) {
+    // Al cambiar de imagen base (Super-Resolucion / Undo / Redo) o de herramienta, restablecer zoom suavemente
+    LaunchedEffect(bitmap, activeTool) {
+        if (editorZoom.value != 1f || editorPanX.value != 0f || editorPanY.value != 0f) {
             launch { editorZoom.animateTo(1f, PixelUpIAMotion.spatialFloatSpring) }
             launch { editorPanX.animateTo(0f, PixelUpIAMotion.spatialFloatSpring) }
             launch { editorPanY.animateTo(0f, PixelUpIAMotion.spatialFloatSpring) }
@@ -135,9 +138,10 @@ fun EditorPreviewCanvas(
             .background(Color(0xFF0E0E12))
             .clipToBounds()
             .pointerInput(Unit) {
-                // Pinch-to-zoom con 2 dedos en pass Initial para funcionar sobre cualquier herramienta sin conflicto
+                // Pinch-to-zoom y paneo con 2 dedos en pass Initial para funcionar sobre cualquier herramienta sin conflicto
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    var wasMultiTouch = false
                     var singleFingerPanStarted = false
                     var totalDx = 0f
                     var totalDy = 0f
@@ -147,27 +151,39 @@ fun EditorPreviewCanvas(
                         val event = awaitPointerEvent(pass = PointerEventPass.Initial)
                         val pressed = event.changes.filter { it.pressed }
                         if (pressed.isEmpty()) break
+                        if (latestIsComparingOriginal) continue
 
                         if (pressed.size >= 2) {
+                            wasMultiTouch = true
                             val zoom = event.calculateZoom()
                             val pan = event.calculatePan()
+                            val centroid = event.calculateCentroid(useCurrent = true)
                             event.changes.forEach { it.consume() }
                             if (zoom != 1f || pan != Offset.Zero) {
                                 coroutineScope.launch {
-                                    val nextZoom = (editorZoom.value * zoom).coerceIn(1f, 4f)
-                                    val maxPanX = (size.width * (nextZoom - 1f)).coerceAtLeast(0f) / 2f
-                                    val maxPanY = (size.height * (nextZoom - 1f)).coerceAtLeast(0f) / 2f
+                                    val oldZoom = editorZoom.value
+                                    val nextZoom = (oldZoom * zoom).coerceIn(1f, 4f)
+                                    val ratio = if (oldZoom > 0f) nextZoom / oldZoom else 1f
+                                    val cX = if (centroid != Offset.Unspecified) centroid.x - size.width * 0.5f else 0f
+                                    val cY = if (centroid != Offset.Unspecified) centroid.y - size.height * 0.5f else 0f
+                                    val maxPanX = (size.width * (nextZoom - 1f)).coerceAtLeast(0f) * 0.5f
+                                    val maxPanY = (size.height * (nextZoom - 1f)).coerceAtLeast(0f) * 0.5f
                                     editorZoom.snapTo(nextZoom)
                                     if (nextZoom <= 1.01f) {
                                         editorPanX.snapTo(0f)
                                         editorPanY.snapTo(0f)
                                     } else {
-                                        editorPanX.snapTo((editorPanX.value + pan.x).coerceIn(-maxPanX, maxPanX))
-                                        editorPanY.snapTo((editorPanY.value + pan.y).coerceIn(-maxPanY, maxPanY))
+                                        editorPanX.snapTo(
+                                            (cX - (cX - editorPanX.value) * ratio + pan.x).coerceIn(-maxPanX, maxPanX)
+                                        )
+                                        editorPanY.snapTo(
+                                            (cY - (cY - editorPanY.value) * ratio + pan.y).coerceIn(-maxPanY, maxPanY)
+                                        )
                                     }
                                 }
                             }
                         } else if (pressed.size == 1 &&
+                            !wasMultiTouch &&
                             editorZoom.value > 1.04f &&
                             latestActiveTool == EditorTool.ADJUSTMENTS
                         ) {
@@ -182,8 +198,8 @@ fun EditorPreviewCanvas(
                             if (singleFingerPanStarted && (dx != 0f || dy != 0f)) {
                                 change.consume()
                                 coroutineScope.launch {
-                                    val maxPanX = (size.width * (editorZoom.value - 1f)).coerceAtLeast(0f) / 2f
-                                    val maxPanY = (size.height * (editorZoom.value - 1f)).coerceAtLeast(0f) / 2f
+                                    val maxPanX = (size.width * (editorZoom.value - 1f)).coerceAtLeast(0f) * 0.5f
+                                    val maxPanY = (size.height * (editorZoom.value - 1f)).coerceAtLeast(0f) * 0.5f
                                     editorPanX.snapTo((editorPanX.value + dx).coerceIn(-maxPanX, maxPanX))
                                     editorPanY.snapTo((editorPanY.value + dy).coerceIn(-maxPanY, maxPanY))
                                 }
@@ -422,8 +438,13 @@ fun EditorPreviewCanvas(
                                     baselineY + fm.descent + padV
                                 )
 
-                                // Resaltado claro y de alto contraste para distinguir el texto seleccionado
+                                // Resaltado claro y rotacion del texto sobre su centro
                                 val isSelectedItem = activeTool == EditorTool.TEXT && item.id == selectedTextId
+                                canvas.nativeCanvas.save()
+                                if (abs(item.rotationDegrees) >= 0.05f) {
+                                    canvas.nativeCanvas.rotate(item.rotationDegrees, cx, cy)
+                                }
+
                                 if (isSelectedItem) {
                                     val selPad = 8.dp.toPx()
                                     val selRect = android.graphics.RectF(
@@ -489,7 +510,6 @@ fun EditorPreviewCanvas(
                                     canvas.nativeCanvas.drawRoundRect(selRect, selCorner, selCorner, haloPaint)
                                     canvas.nativeCanvas.drawRoundRect(selRect, selCorner, selCorner, borderPaint)
 
-                                    // Puntos de anclaje en las 4 esquinas para destacar el texto activo
                                     val dotRadius = 5.5.dp.toPx()
                                     val dotFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                                         color = 0xFFFFFFFF.toInt()
@@ -511,6 +531,7 @@ fun EditorPreviewCanvas(
                                         canvas.nativeCanvas.drawCircle(px, py, dotRadius, dotRing)
                                     }
                                 }
+                                canvas.nativeCanvas.restore()
                             }
                         }
                     }

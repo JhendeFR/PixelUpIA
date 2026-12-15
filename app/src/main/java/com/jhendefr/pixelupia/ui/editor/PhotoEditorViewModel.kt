@@ -3,6 +3,8 @@ package com.jhendefr.pixelupia.ui.editor
 import android.content.Context
 import android.content.IntentSender
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.ExifInterface
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.jhendefr.pixelupia.data.ml.ImageUtils
@@ -14,16 +16,27 @@ import com.jhendefr.pixelupia.domain.model.EditHistoryStack
 import com.jhendefr.pixelupia.domain.model.EditState
 import com.jhendefr.pixelupia.domain.model.EditorSaveMode
 import com.jhendefr.pixelupia.domain.model.EditorSaveResult
+import com.jhendefr.pixelupia.domain.model.GeometryEdit
 import com.jhendefr.pixelupia.domain.model.Photo
+import com.jhendefr.pixelupia.domain.model.SuperResolutionModel
+import com.jhendefr.pixelupia.domain.model.SuperResolutionOutput
+import com.jhendefr.pixelupia.domain.model.SuperResolutionPlan
+import com.jhendefr.pixelupia.domain.model.SuperResolutionProgress
+import com.jhendefr.pixelupia.domain.model.SuperResolutionStrategy
 import com.jhendefr.pixelupia.domain.model.TextOverlayItem
+import com.jhendefr.pixelupia.domain.usecase.RunSuperResolutionUseCase
 import com.jhendefr.pixelupia.domain.usecase.SaveEditedPhotoUseCase
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 enum class EditorTool(val label: String) {
     GEOMETRY("Geometría"),
@@ -34,10 +47,12 @@ enum class EditorTool(val label: String) {
 
 data class PhotoEditorUiState(
     val sourcePhoto: Photo? = null,
+    val originalPreviewBitmap: Bitmap? = null,
     val previewBitmap: Bitmap? = null,
+    val originalWidthPx: Int = 0,
+    val originalHeightPx: Int = 0,
     val isLoadingImage: Boolean = true,
     val history: EditHistoryStack = EditHistoryStack(),
-    /** Estado activo en tiempo real durante el arrastre de deslizadores o recorte. */
     val liveState: EditState = EditState(),
     val isComparingOriginal: Boolean = false,
     val activeTool: EditorTool = EditorTool.ADJUSTMENTS,
@@ -52,12 +67,58 @@ data class PhotoEditorUiState(
     val isSaving: Boolean = false,
     val pendingWriteIntentSender: IntentSender? = null,
     val pendingSaveMode: EditorSaveMode = EditorSaveMode.SAVE_AS_COPY,
+    // Super-Resolucion contextual en el editor
+    val showSrOptionsSheet: Boolean = false,
+    val srPlan: SuperResolutionPlan? = null,
+    val isRunningSuperResolution: Boolean = false,
+    val activeSrModel: SuperResolutionModel = SuperResolutionModel.GENERAL_X4V3,
+    val srProgress: SuperResolutionProgress = SuperResolutionProgress(0, 1, ""),
+    val pendingSrCompareOutput: SuperResolutionOutput? = null,
     val userMessage: String? = null,
     val saveCompletedMessage: String? = null,
     val overwrittenOriginal: Boolean = false
 ) {
     val displayedState: EditState
         get() = if (isComparingOriginal) EditState() else liveState
+
+    val activeBaseWidthPx: Int
+        get() = if (liveState.hasEnhancedBase && liveState.enhancedBaseWidth > 0) {
+            liveState.enhancedBaseWidth
+        } else {
+            originalWidthPx.takeIf { it > 0 } ?: (previewBitmap?.width ?: 0)
+        }
+
+    val activeBaseHeightPx: Int
+        get() = if (liveState.hasEnhancedBase && liveState.enhancedBaseHeight > 0) {
+            liveState.enhancedBaseHeight
+        } else {
+            originalHeightPx.takeIf { it > 0 } ?: (previewBitmap?.height ?: 0)
+        }
+
+    /** Dimensiones reales estimadas del recorte actual en pixeles de la imagen base. */
+    val croppedDimensionsPx: Pair<Int, Int>
+        get() {
+            val rotatedOdd = liveState.geometry.rotation90Steps % 2 != 0
+            val baseW = if (rotatedOdd) activeBaseHeightPx else activeBaseWidthPx
+            val baseH = if (rotatedOdd) activeBaseWidthPx else activeBaseHeightPx
+            val crop = liveState.geometry.cropRect.clamped()
+            val cw = (baseW * crop.width).roundToInt().coerceAtLeast(1)
+            val ch = (baseH * crop.height).roundToInt().coerceAtLeast(1)
+            return cw to ch
+        }
+
+    /**
+     * Disparador contextual al recortar: aparece cuando existe un recorte activo cuyo lado mayor
+     * queda por debajo de 1080 px (o al confirmar un recorte de baja resolucion).
+     */
+    val shouldShowCropSrBanner: Boolean
+        get() {
+            if (isComparingOriginal || isLoadingImage || isRunningSuperResolution) return false
+            val crop = liveState.geometry.cropRect.clamped()
+            if (crop.isFull) return false
+            val (cw, ch) = croppedDimensionsPx
+            return max(cw, ch) <= SuperResolutionPlan.CROP_TRIGGER_LONG_EDGE_PX
+        }
 
     val canUndo: Boolean get() = history.canUndo
     val canRedo: Boolean get() = history.canRedo
@@ -66,33 +127,75 @@ data class PhotoEditorUiState(
 
 class PhotoEditorViewModel(
     private val context: Context,
-    private val saveEditedPhotoUseCase: SaveEditedPhotoUseCase
+    private val saveEditedPhotoUseCase: SaveEditedPhotoUseCase,
+    private val runSuperResolutionUseCase: RunSuperResolutionUseCase
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(PhotoEditorUiState())
     val uiState: StateFlow<PhotoEditorUiState> = _uiState.asStateFlow()
 
     private var nextElementId = 1L
+    private var srJob: Job? = null
+    private val previewCacheByPath = HashMap<String, Bitmap>()
 
-    fun loadPhoto(photo: Photo) {
-        val prevBitmap = _uiState.value.previewBitmap
+    fun loadPhoto(
+        photo: Photo,
+        initialTool: EditorTool = EditorTool.ADJUSTMENTS,
+        initialEnhancedOutput: SuperResolutionOutput? = null
+    ) {
+        val currentLoadedId = _uiState.value.sourcePhoto?.id
+        if (currentLoadedId == photo.id && _uiState.value.previewBitmap != null && initialEnhancedOutput == null) {
+            return
+        }
+
+        clearPreviewCache()
         _uiState.value = PhotoEditorUiState(
             sourcePhoto = photo,
+            activeTool = initialTool,
             isLoadingImage = true
         )
+
         viewModelScope.launch {
-            val bitmap = withContext(Dispatchers.IO) {
-                ImageUtils.loadCorrectlyOrientedBitmap(context, photo.uri, maxDimension = 1600)
+            val loaded = withContext(Dispatchers.IO) {
+                val (trueW, trueH) = readTrueImageDimensions(photo)
+                val origPreview = ImageUtils.loadCorrectlyOrientedBitmap(context, photo.uri, maxDimension = 1600)
+                val enhancedPreview = initialEnhancedOutput?.let {
+                    decodePreviewFromPath(it.enhancedCachePath, maxDimension = 1600)
+                }
+                Triple(Pair(trueW, trueH), origPreview, enhancedPreview)
             }
-            if (prevBitmap != null && prevBitmap !== bitmap && !prevBitmap.isRecycled) {
-                prevBitmap.recycle()
-            }
-            _uiState.update {
-                it.copy(
-                    previewBitmap = bitmap,
-                    isLoadingImage = false,
-                    userMessage = if (bitmap == null) "No se pudo cargar la foto para editar" else null
+
+            val (dims, origPreview, enhancedPreview) = loaded
+            if (initialEnhancedOutput != null && enhancedPreview != null) {
+                previewCacheByPath[initialEnhancedOutput.enhancedCachePath] = enhancedPreview
+                val enhancedState = EditState(
+                    enhancedBasePath = initialEnhancedOutput.enhancedCachePath,
+                    enhancedBaseWidth = initialEnhancedOutput.outputWidth,
+                    enhancedBaseHeight = initialEnhancedOutput.outputHeight
                 )
+                val history = EditHistoryStack().push(enhancedState)
+                _uiState.update {
+                    it.copy(
+                        originalPreviewBitmap = origPreview,
+                        previewBitmap = enhancedPreview,
+                        originalWidthPx = dims.first,
+                        originalHeightPx = dims.second,
+                        history = history,
+                        liveState = enhancedState,
+                        isLoadingImage = false
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        originalPreviewBitmap = origPreview,
+                        previewBitmap = origPreview,
+                        originalWidthPx = dims.first,
+                        originalHeightPx = dims.second,
+                        isLoadingImage = false,
+                        userMessage = if (origPreview == null) "No se pudo cargar la foto para editar" else null
+                    )
+                }
             }
         }
     }
@@ -110,30 +213,165 @@ class PhotoEditorViewModel(
     }
 
     fun undo() {
+        val currentState = _uiState.value
+        val updated = currentState.history.undo()
+        val nextLive = updated.current
         _uiState.update { state ->
-            val updated = state.history.undo()
             state.copy(
                 history = updated,
-                liveState = updated.current,
+                liveState = nextLive,
                 selectedTextId = state.selectedTextId?.takeIf { id ->
-                    updated.current.texts.any { it.id == id }
+                    nextLive.texts.any { it.id == id }
                 }
             )
         }
+        syncPreviewBitmapForBase(nextLive.enhancedBasePath)
     }
 
     fun redo() {
+        val currentState = _uiState.value
+        val updated = currentState.history.redo()
+        val nextLive = updated.current
         _uiState.update { state ->
-            val updated = state.history.redo()
             state.copy(
                 history = updated,
-                liveState = updated.current
+                liveState = nextLive
+            )
+        }
+        syncPreviewBitmapForBase(nextLive.enhancedBasePath)
+    }
+
+    private fun syncPreviewBitmapForBase(enhancedPath: String?) {
+        if (enhancedPath.isNullOrBlank()) {
+            _uiState.update { it.copy(previewBitmap = it.originalPreviewBitmap) }
+            return
+        }
+        val cached = previewCacheByPath[enhancedPath]
+        if (cached != null && !cached.isRecycled) {
+            _uiState.update { it.copy(previewBitmap = cached) }
+            return
+        }
+        viewModelScope.launch {
+            val decoded = withContext(Dispatchers.IO) {
+                decodePreviewFromPath(enhancedPath, maxDimension = 1600)
+            }
+            if (decoded != null) {
+                previewCacheByPath[enhancedPath] = decoded
+                _uiState.update { state ->
+                    if (state.liveState.enhancedBasePath == enhancedPath) {
+                        state.copy(previewBitmap = decoded)
+                    } else state
+                }
+            }
+        }
+    }
+
+    // --- Super-Resolucion contextual en el editor ---
+    fun openSuperResolutionOptions() {
+        val (cw, ch) = _uiState.value.croppedDimensionsPx
+        val plan = SuperResolutionPlan.create(cw, ch)
+        _uiState.update {
+            it.copy(
+                showSrOptionsSheet = true,
+                srPlan = plan
             )
         }
     }
 
-    fun resetAllEdits() {
-        commitNewState(EditState())
+    fun dismissSuperResolutionOptions() {
+        _uiState.update { it.copy(showSrOptionsSheet = false) }
+    }
+
+    fun runSuperResolution(model: SuperResolutionModel, strategy: SuperResolutionStrategy) {
+        val state = _uiState.value
+        val photo = state.sourcePhoto ?: return
+        srJob?.cancel()
+        _uiState.update {
+            it.copy(
+                showSrOptionsSheet = false,
+                isRunningSuperResolution = true,
+                activeSrModel = model,
+                srProgress = SuperResolutionProgress(0, 1, "Iniciando ${model.shortLabel}...")
+            )
+        }
+
+        srJob = viewModelScope.launch {
+            try {
+                val result = runSuperResolutionUseCase(
+                    sourceUri = photo.uri,
+                    existingBasePath = state.liveState.enhancedBasePath,
+                    geometry = state.liveState.geometry,
+                    model = model,
+                    strategy = strategy,
+                    onProgress = { progress ->
+                        _uiState.update { it.copy(srProgress = progress) }
+                    }
+                )
+                result.onSuccess { output ->
+                    _uiState.update {
+                        it.copy(
+                            isRunningSuperResolution = false,
+                            pendingSrCompareOutput = output
+                        )
+                    }
+                }.onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isRunningSuperResolution = false,
+                            userMessage = err.message ?: "Error al ejecutar Super-Resolución"
+                        )
+                    }
+                }
+            } catch (_: CancellationException) {
+                _uiState.update {
+                    it.copy(
+                        isRunningSuperResolution = false,
+                        userMessage = "Super-Resolución cancelada"
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelSuperResolution() {
+        srJob?.cancel()
+        srJob = null
+        _uiState.update { it.copy(isRunningSuperResolution = false) }
+    }
+
+    fun applyPendingSuperResolution() {
+        val output = _uiState.value.pendingSrCompareOutput ?: return
+        viewModelScope.launch {
+            val enhancedPreview = withContext(Dispatchers.IO) {
+                decodePreviewFromPath(output.enhancedCachePath, maxDimension = 1600)
+            }
+            if (enhancedPreview != null) {
+                previewCacheByPath[output.enhancedCachePath] = enhancedPreview
+            }
+            // Primero asegurar que el recorte actual este guardado en el historial para poder Deshacer
+            commitLiveState()
+            val current = _uiState.value.liveState
+            val nextState = current.copy(
+                geometry = GeometryEdit(),
+                enhancedBasePath = output.enhancedCachePath,
+                enhancedBaseWidth = output.outputWidth,
+                enhancedBaseHeight = output.outputHeight
+            )
+            _uiState.update { state ->
+                state.copy(
+                    history = state.history.push(nextState),
+                    liveState = nextState,
+                    previewBitmap = enhancedPreview ?: state.previewBitmap,
+                    pendingSrCompareOutput = null,
+                    activeTool = EditorTool.ADJUSTMENTS,
+                    userMessage = "Detalles mejorados con IA · Puedes deshacer en cualquier momento"
+                )
+            }
+        }
+    }
+
+    fun dismissPendingSuperResolution() {
+        _uiState.update { it.copy(pendingSrCompareOutput = null) }
     }
 
     // --- Geometria ---
@@ -236,7 +474,7 @@ class PhotoEditorViewModel(
 
     fun resetGeometry() {
         val current = _uiState.value.liveState
-        commitNewState(current.copy(geometry = com.jhendefr.pixelupia.domain.model.GeometryEdit()))
+        commitNewState(current.copy(geometry = GeometryEdit()))
     }
 
     // --- Ajustes en tiempo real ---
@@ -290,7 +528,7 @@ class PhotoEditorViewModel(
         }
     }
 
-    // --- Texto movible y escalable ---
+    // --- Texto movible, escalable y rotable ---
     fun openNewTextDialog() {
         _uiState.update {
             it.copy(
@@ -301,6 +539,7 @@ class PhotoEditorViewModel(
                     xFraction = 0.5f,
                     yFraction = 0.5f,
                     scale = 1f,
+                    rotationDegrees = 0f,
                     textColorArgb = 0xFFFFFFFF.toInt(),
                     strokeColorArgb = 0xFF000000.toInt(),
                     backgroundColorArgb = null
@@ -362,13 +601,27 @@ class PhotoEditorViewModel(
         }
     }
 
+    fun updateSelectedTextScaleRotationLive(scale: Float? = null, rotationDegrees: Float? = null) {
+        val id = _uiState.value.selectedTextId ?: return
+        _uiState.update { state ->
+            val updated = state.liveState.texts.map { item ->
+                if (item.id == id) {
+                    item.copy(
+                        scale = (scale ?: item.scale).coerceIn(0.45f, 3.0f),
+                        rotationDegrees = (rotationDegrees ?: item.rotationDegrees).coerceIn(-180f, 180f)
+                    )
+                } else item
+            }
+            state.copy(liveState = state.liveState.copy(texts = updated))
+        }
+    }
+
     fun updateSelectedTextStyle(
         textColorArgb: Int? = null,
         strokeColorArgb: Int? = null,
         clearStroke: Boolean = false,
         backgroundColorArgb: Int? = null,
-        clearBackground: Boolean = false,
-        scale: Float? = null
+        clearBackground: Boolean = false
     ) {
         val id = _uiState.value.selectedTextId ?: return
         val current = _uiState.value.liveState
@@ -377,8 +630,7 @@ class PhotoEditorViewModel(
                 item.copy(
                     textColorArgb = textColorArgb ?: item.textColorArgb,
                     strokeColorArgb = if (clearStroke) null else (strokeColorArgb ?: item.strokeColorArgb),
-                    backgroundColorArgb = if (clearBackground) null else (backgroundColorArgb ?: item.backgroundColorArgb),
-                    scale = (scale ?: item.scale).coerceIn(0.45f, 3.5f)
+                    backgroundColorArgb = if (clearBackground) null else (backgroundColorArgb ?: item.backgroundColorArgb)
                 )
             } else {
                 item
@@ -484,10 +736,54 @@ class PhotoEditorViewModel(
         }
     }
 
-    override fun onCleared() {
-        super.onCleared()
-        _uiState.value.previewBitmap?.let { bmp ->
-            if (!bmp.isRecycled) bmp.recycle()
+    private fun readTrueImageDimensions(photo: Photo): Pair<Int, Int> {
+        var w = 0
+        var h = 0
+        runCatching {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(photo.uri)?.use {
+                BitmapFactory.decodeStream(it, null, opts)
+            }
+            w = opts.outWidth.coerceAtLeast(0)
+            h = opts.outHeight.coerceAtLeast(0)
+            context.contentResolver.openInputStream(photo.uri)?.use { stream ->
+                val orientation = ExifInterface(stream).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+                )
+                if (orientation == ExifInterface.ORIENTATION_ROTATE_90 ||
+                    orientation == ExifInterface.ORIENTATION_ROTATE_270 ||
+                    orientation == ExifInterface.ORIENTATION_TRANSPOSE ||
+                    orientation == ExifInterface.ORIENTATION_TRANSVERSE
+                ) {
+                    val tmp = w; w = h; h = tmp
+                }
+            }
         }
+        return w to h
+    }
+
+    private fun decodePreviewFromPath(path: String, maxDimension: Int): Bitmap? {
+        return runCatching {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, opts)
+            val maxSide = max(opts.outWidth, opts.outHeight).coerceAtLeast(1)
+            var sample = 1
+            while (maxSide / sample > maxDimension) sample *= 2
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+            BitmapFactory.decodeFile(path, decodeOpts)
+        }.getOrNull()
+    }
+
+    private fun clearPreviewCache() {
+        _uiState.value.originalPreviewBitmap?.let { if (!it.isRecycled) it.recycle() }
+        previewCacheByPath.values.forEach { if (!it.isRecycled) it.recycle() }
+        previewCacheByPath.clear()
+    }
+
+    override fun onCleared() {
+        srJob?.cancel()
+        clearPreviewCache()
+        super.onCleared()
     }
 }

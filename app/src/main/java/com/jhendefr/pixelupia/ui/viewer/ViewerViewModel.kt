@@ -3,9 +3,15 @@ package com.jhendefr.pixelupia.ui.viewer
 import android.content.IntentSender
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.jhendefr.pixelupia.domain.model.EditorSaveResult
 import com.jhendefr.pixelupia.domain.model.MediaOperationResult
 import com.jhendefr.pixelupia.domain.model.Photo
 import com.jhendefr.pixelupia.domain.model.PhotoDetails
+import com.jhendefr.pixelupia.domain.model.SuperResolutionModel
+import com.jhendefr.pixelupia.domain.model.SuperResolutionOutput
+import com.jhendefr.pixelupia.domain.model.SuperResolutionPlan
+import com.jhendefr.pixelupia.domain.model.SuperResolutionProgress
+import com.jhendefr.pixelupia.domain.model.SuperResolutionStrategy
 import com.jhendefr.pixelupia.domain.usecase.CopyPhotosUseCase
 import com.jhendefr.pixelupia.domain.usecase.DeletePhotosUseCase
 import com.jhendefr.pixelupia.domain.usecase.GetAlbumsUseCase
@@ -16,8 +22,11 @@ import com.jhendefr.pixelupia.domain.usecase.GetPhotosForClusterUseCase
 import com.jhendefr.pixelupia.domain.usecase.GetPhotosUseCase
 import com.jhendefr.pixelupia.domain.usecase.GetSmartCollectionsUseCase
 import com.jhendefr.pixelupia.domain.usecase.MovePhotosUseCase
+import com.jhendefr.pixelupia.domain.usecase.RunSuperResolutionUseCase
 import com.jhendefr.pixelupia.domain.usecase.SearchSmartPhotosUseCase
 import com.jhendefr.pixelupia.domain.usecase.ToggleFavoriteUseCase
+import com.jhendefr.pixelupia.ui.editor.EditorTool
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -43,11 +52,18 @@ data class ViewerUiState(
     val showDetailsSheet: Boolean = false,
     val isLoadingDetails: Boolean = false,
     val currentPhotoDetails: PhotoDetails? = null,
-    // Modo IA (por ahora solo Super-Resolucion)
+    // Modo IA: Super-Resolucion completa (Caso A / Caso B)
     val isAiModeActive: Boolean = false,
     val showSuperResolutionSheet: Boolean = false,
+    val superResolutionPlan: SuperResolutionPlan? = null,
+    val isRunningSuperResolution: Boolean = false,
+    val activeSrModel: SuperResolutionModel = SuperResolutionModel.GENERAL_X4V3,
+    val srProgress: SuperResolutionProgress = SuperResolutionProgress(0, 1, ""),
+    val srCompareOutput: SuperResolutionOutput? = null,
     // Editor de Fotos integrado
     val isEditorOpen: Boolean = false,
+    val editorInitialTool: EditorTool = EditorTool.ADJUSTMENTS,
+    val editorInitialEnhancedOutput: SuperResolutionOutput? = null,
     val imageReloadVersion: Int = 0
 )
 
@@ -56,13 +72,24 @@ sealed interface ViewerEvent {
     data class OnActivePhotoChanged(val photo: Photo) : ViewerEvent
     data class OpenDetails(val photo: Photo) : ViewerEvent
     object DismissDetails : ViewerEvent
-    object OpenEditor : ViewerEvent
+    data class OpenEditor(
+        val initialTool: EditorTool = EditorTool.ADJUSTMENTS,
+        val initialEnhancedOutput: SuperResolutionOutput? = null
+    ) : ViewerEvent
     object CloseEditor : ViewerEvent
     data class OnEditorSaved(val message: String, val overwrittenOriginal: Boolean) : ViewerEvent
     object ToggleAiMode : ViewerEvent
     object CloseAiMode : ViewerEvent
-    object OpenSuperResolutionSheet : ViewerEvent
+    data class OpenSuperResolutionSheet(val photo: Photo) : ViewerEvent
     object DismissSuperResolutionSheet : ViewerEvent
+    data class RunFullImageSuperResolution(
+        val photo: Photo,
+        val model: SuperResolutionModel,
+        val strategy: SuperResolutionStrategy
+    ) : ViewerEvent
+    object CancelSuperResolution : ViewerEvent
+    data class SaveSuperResolutionCopy(val photo: Photo) : ViewerEvent
+    object DismissSuperResolutionCompare : ViewerEvent
     data class RequestDelete(val photo: Photo) : ViewerEvent
     object ConfirmDelete : ViewerEvent
     object DismissDeleteDialog : ViewerEvent
@@ -89,6 +116,7 @@ class ViewerViewModel(
     private val getFavoritePhotoIdsUseCase: GetFavoritePhotoIdsUseCase,
     private val toggleFavoriteUseCase: ToggleFavoriteUseCase,
     private val getPhotoDetailsUseCase: GetPhotoDetailsUseCase,
+    private val runSuperResolutionUseCase: RunSuperResolutionUseCase,
     private val getFavoritePhotosUseCase: GetFavoritePhotosUseCase? = null,
     private val getSmartCollectionsUseCase: GetSmartCollectionsUseCase? = null,
     private val searchSmartPhotosUseCase: SearchSmartPhotosUseCase? = null,
@@ -100,6 +128,7 @@ class ViewerViewModel(
 
     private var loadPhotosJob: Job? = null
     private var detailsJob: Job? = null
+    private var srJob: Job? = null
     private var currentActivePhotoId: Long = initialPhotoId
 
     init {
@@ -144,24 +173,34 @@ class ViewerViewModel(
                 _uiState.update { it.copy(showDetailsSheet = false) }
             }
 
-            ViewerEvent.OpenEditor -> {
+            is ViewerEvent.OpenEditor -> {
                 _uiState.update {
                     it.copy(
                         isEditorOpen = true,
+                        editorInitialTool = event.initialTool,
+                        editorInitialEnhancedOutput = event.initialEnhancedOutput,
                         isAiModeActive = false,
+                        showSuperResolutionSheet = false,
+                        srCompareOutput = null,
                         showDetailsSheet = false
                     )
                 }
             }
 
             ViewerEvent.CloseEditor -> {
-                _uiState.update { it.copy(isEditorOpen = false) }
+                _uiState.update {
+                    it.copy(
+                        isEditorOpen = false,
+                        editorInitialEnhancedOutput = null
+                    )
+                }
             }
 
             is ViewerEvent.OnEditorSaved -> {
                 _uiState.update { state ->
                     state.copy(
                         isEditorOpen = false,
+                        editorInitialEnhancedOutput = null,
                         currentPhotoDetails = null,
                         imageReloadVersion = if (event.overwrittenOriginal) state.imageReloadVersion + 1 else state.imageReloadVersion,
                         userMessage = event.message
@@ -183,12 +222,108 @@ class ViewerViewModel(
                 }
             }
 
-            ViewerEvent.OpenSuperResolutionSheet -> {
-                _uiState.update { it.copy(showSuperResolutionSheet = true) }
+            is ViewerEvent.OpenSuperResolutionSheet -> {
+                viewModelScope.launch {
+                    val cached = _uiState.value.currentPhotoDetails?.takeIf { it.photo.id == event.photo.id }
+                    val details = cached ?: getPhotoDetailsUseCase(event.photo)
+                    val plan = SuperResolutionPlan.create(
+                        sourceWidth = details.widthPx.coerceAtLeast(1),
+                        sourceHeight = details.heightPx.coerceAtLeast(1)
+                    )
+                    _uiState.update {
+                        it.copy(
+                            currentPhotoDetails = details,
+                            superResolutionPlan = plan,
+                            showSuperResolutionSheet = true
+                        )
+                    }
+                }
             }
 
             ViewerEvent.DismissSuperResolutionSheet -> {
                 _uiState.update { it.copy(showSuperResolutionSheet = false) }
+            }
+
+            is ViewerEvent.RunFullImageSuperResolution -> {
+                srJob?.cancel()
+                _uiState.update {
+                    it.copy(
+                        showSuperResolutionSheet = false,
+                        isRunningSuperResolution = true,
+                        activeSrModel = event.model,
+                        srProgress = SuperResolutionProgress(0, 1, "Iniciando ${event.model.shortLabel}...")
+                    )
+                }
+                srJob = viewModelScope.launch {
+                    try {
+                        val result = runSuperResolutionUseCase(
+                            sourceUri = event.photo.uri,
+                            existingBasePath = null,
+                            geometry = null,
+                            model = event.model,
+                            strategy = event.strategy,
+                            onProgress = { progress ->
+                                _uiState.update { it.copy(srProgress = progress) }
+                            }
+                        )
+                        result.onSuccess { output ->
+                            _uiState.update {
+                                it.copy(
+                                    isRunningSuperResolution = false,
+                                    srCompareOutput = output
+                                )
+                            }
+                        }.onFailure { err ->
+                            _uiState.update {
+                                it.copy(
+                                    isRunningSuperResolution = false,
+                                    userMessage = err.message ?: "Error al ejecutar Super-Resolución"
+                                )
+                            }
+                        }
+                    } catch (_: CancellationException) {
+                        _uiState.update {
+                            it.copy(
+                                isRunningSuperResolution = false,
+                                userMessage = "Super-Resolución cancelada"
+                            )
+                        }
+                    }
+                }
+            }
+
+            ViewerEvent.CancelSuperResolution -> {
+                srJob?.cancel()
+                srJob = null
+                _uiState.update { it.copy(isRunningSuperResolution = false) }
+            }
+
+            is ViewerEvent.SaveSuperResolutionCopy -> {
+                val output = _uiState.value.srCompareOutput ?: return
+                _uiState.update { it.copy(srCompareOutput = null) }
+                viewModelScope.launch {
+                    when (val saved = runSuperResolutionUseCase.saveEnhancedCopy(event.photo, output.enhancedCachePath, output.model)) {
+                        is EditorSaveResult.Saved -> {
+                            _uiState.update {
+                                it.copy(
+                                    isAiModeActive = false,
+                                    userMessage = "Copia mejorada guardada"
+                                )
+                            }
+                            loadPhotos(preserveActivePhotoId = currentActivePhotoId)
+                        }
+                        is EditorSaveResult.Error -> {
+                            _uiState.update { it.copy(userMessage = saved.message) }
+                        }
+                        is EditorSaveResult.RequiresWritePermission -> {
+                            _uiState.update { it.copy(pendingIntentSender = saved.intentSender) }
+                        }
+                    }
+                }
+            }
+
+            ViewerEvent.DismissSuperResolutionCompare -> {
+                _uiState.update { it.copy(srCompareOutput = null) }
             }
 
             is ViewerEvent.RequestDelete -> {
@@ -397,5 +532,10 @@ class ViewerViewModel(
                 isLoading = false
             )
         }
+    }
+
+    override fun onCleared() {
+        srJob?.cancel()
+        super.onCleared()
     }
 }

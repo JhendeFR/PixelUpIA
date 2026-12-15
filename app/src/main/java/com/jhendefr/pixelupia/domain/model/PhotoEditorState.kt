@@ -178,6 +178,8 @@ data class TextOverlayItem(
     val xFraction: Float = 0.5f,
     val yFraction: Float = 0.5f,
     val scale: Float = 1f,
+    /** Rotacion libre del texto en grados [-180f..180f]. */
+    val rotationDegrees: Float = 0f,
     val textColorArgb: Int = 0xFFFFFFFF.toInt(),
     val strokeColorArgb: Int? = 0xFF000000.toInt(),
     val backgroundColorArgb: Int? = null
@@ -185,15 +187,23 @@ data class TextOverlayItem(
 
 /**
  * Estado inmutable completo de una sesion de edicion fotografica.
+ * Cuando se aplica Super-Resolucion en el editor, [enhancedBasePath] apunta al archivo
+ * temporal sin perdida que reemplaza la imagen base, permitiendo Deshacer/Rehacer
+ * instantaneamente al recorte previo y seguir aplicando ajustes encima.
  */
 data class EditState(
     val geometry: GeometryEdit = GeometryEdit(),
     val adjustments: ImageAdjustments = ImageAdjustments(),
     val strokes: List<DrawingStroke> = emptyList(),
-    val texts: List<TextOverlayItem> = emptyList()
+    val texts: List<TextOverlayItem> = emptyList(),
+    val enhancedBasePath: String? = null,
+    val enhancedBaseWidth: Int = 0,
+    val enhancedBaseHeight: Int = 0
 ) {
+    val hasEnhancedBase: Boolean get() = !enhancedBasePath.isNullOrBlank()
+
     val hasChanges: Boolean
-        get() = !geometry.isIdentity || !adjustments.isIdentity || strokes.isNotEmpty() || texts.isNotEmpty()
+        get() = hasEnhancedBase || !geometry.isIdentity || !adjustments.isIdentity || strokes.isNotEmpty() || texts.isNotEmpty()
 }
 
 /**

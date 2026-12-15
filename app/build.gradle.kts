@@ -82,6 +82,8 @@ kotlin {
 dependencies {
     // LiteRT (16 KB page size compatible successor to TensorFlow Lite)
     implementation(libs.litert)
+    implementation(libs.litert.gpu)
+    implementation(libs.litert.gpu.api)
 
     // Coil
     implementation(libs.coil.compose)

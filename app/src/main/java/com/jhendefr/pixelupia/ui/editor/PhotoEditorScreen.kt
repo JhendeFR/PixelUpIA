@@ -6,8 +6,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -128,7 +131,12 @@ import com.jhendefr.pixelupia.domain.model.AspectOrientation
 import com.jhendefr.pixelupia.domain.model.AspectRatioPreset
 import com.jhendefr.pixelupia.domain.model.EditorSaveMode
 import com.jhendefr.pixelupia.domain.model.Photo
+import com.jhendefr.pixelupia.domain.model.SuperResolutionOutput
 import com.jhendefr.pixelupia.domain.model.TextOverlayItem
+import com.jhendefr.pixelupia.ui.common.AnimatedSuperResolutionIcon
+import com.jhendefr.pixelupia.ui.common.SuperResolutionCompareDialog
+import com.jhendefr.pixelupia.ui.common.SuperResolutionOptionsSheet
+import com.jhendefr.pixelupia.ui.common.SuperResolutionProgressDialog
 import com.jhendefr.pixelupia.ui.theme.PixelUpIAMotion
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -150,6 +158,8 @@ private val EDITOR_SWATCHES = listOf(
 fun PhotoEditorScreen(
     photo: Photo,
     viewModel: PhotoEditorViewModel,
+    initialTool: EditorTool = EditorTool.ADJUSTMENTS,
+    initialEnhancedOutput: SuperResolutionOutput? = null,
     onClose: () -> Unit,
     onSaved: (message: String, overwrittenOriginal: Boolean) -> Unit
 ) {
@@ -157,8 +167,8 @@ fun PhotoEditorScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val haptic = LocalHapticFeedback.current
 
-    LaunchedEffect(photo.id) {
-        viewModel.loadPhoto(photo)
+    LaunchedEffect(photo.id, initialTool, initialEnhancedOutput) {
+        viewModel.loadPhoto(photo, initialTool, initialEnhancedOutput)
     }
 
     val writePermissionLauncher = rememberLauncherForActivityResult(
@@ -250,6 +260,38 @@ fun PhotoEditorScreen(
         )
     }
 
+    // Hoja contextual de Super-Resolucion (Estandar vs Maxima calidad)
+    val activeSrPlan = uiState.srPlan
+    if (uiState.showSrOptionsSheet && activeSrPlan != null) {
+        SuperResolutionOptionsSheet(
+            plan = activeSrPlan,
+            isFromCrop = !uiState.liveState.geometry.cropRect.isFull,
+            onRunModel = { model, strategy -> viewModel.runSuperResolution(model, strategy) },
+            onCropDetailInEditor = null,
+            onDismiss = { viewModel.dismissSuperResolutionOptions() }
+        )
+    }
+
+    // Dialogo de progreso determinista mientras se ejecuta Real-ESRGAN
+    if (uiState.isRunningSuperResolution) {
+        SuperResolutionProgressDialog(
+            model = uiState.activeSrModel,
+            progress = uiState.srProgress,
+            onCancel = { viewModel.cancelSuperResolution() }
+        )
+    }
+
+    // Comparador rapido Antes / Despues tras inferencia de Super-Resolucion
+    val compareOutput = uiState.pendingSrCompareOutput
+    if (compareOutput != null) {
+        SuperResolutionCompareDialog(
+            output = compareOutput,
+            primaryActionLabel = "Aplicar al editor",
+            onPrimaryAction = { viewModel.applyPendingSuperResolution() },
+            onDismiss = { viewModel.dismissPendingSuperResolution() }
+        )
+    }
+
     val textDraft = uiState.editingTextDraft
     if (uiState.showTextDialog && textDraft != null) {
         TextOverlayEditorDialog(
@@ -283,6 +325,42 @@ fun PhotoEditorScreen(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "Cerrar editor"
                         )
+                    }
+
+                    // Acceso discreto a Super-Resolucion fuera de Geometria (sin tapar la foto ni las herramientas)
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = uiState.shouldShowCropSrBanner && uiState.activeTool != EditorTool.GEOMETRY,
+                        enter = fadeIn(PixelUpIAMotion.effectsFloatSpring),
+                        exit = fadeOut(PixelUpIAMotion.effectsFloatSpring)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier
+                                .padding(start = 2.dp)
+                                .clip(CircleShape)
+                                .semantics {
+                                    contentDescription = "Mejorar detalles con IA"
+                                }
+                                .clickable(role = Role.Button) {
+                                    viewModel.openSuperResolutionOptions()
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                AnimatedSuperResolutionIcon(sizeDp = 16)
+                                Text(
+                                    text = "IA",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
 
                     Spacer(modifier = Modifier.weight(1f))
@@ -384,7 +462,11 @@ fun PhotoEditorScreen(
                     .weight(1f),
                 contentAlignment = Alignment.Center
             ) {
-                val bmp = uiState.previewBitmap
+                val bmp = if (uiState.isComparingOriginal) {
+                    uiState.originalPreviewBitmap ?: uiState.previewBitmap
+                } else {
+                    uiState.previewBitmap
+                }
                 if (uiState.isLoadingImage || bmp == null) {
                     CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                 } else {
@@ -404,6 +486,45 @@ fun PhotoEditorScreen(
                         onTransformTextLive = viewModel::transformTextLive,
                         onTransformTextCommit = viewModel::commitLiveState
                     )
+                }
+
+                // Disparador contextual compacto en Geometria al recortar (<= 1080 px), sin emojis
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = uiState.shouldShowCropSrBanner && uiState.activeTool == EditorTool.GEOMETRY,
+                    enter = fadeIn(PixelUpIAMotion.effectsFloatSpring) +
+                        slideInVertically(PixelUpIAMotion.spatialIntOffsetSpring) { it / 2 },
+                    exit = fadeOut(PixelUpIAMotion.effectsFloatSpring) +
+                        slideOutVertically(PixelUpIAMotion.spatialIntOffsetSpring) { it / 2 },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 10.dp, start = 16.dp, end = 16.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                        shadowElevation = 6.dp,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button) {
+                                viewModel.openSuperResolutionOptions()
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AnimatedSuperResolutionIcon(sizeDp = 18)
+                            Text(
+                                text = "Mejorar detalles con IA",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
 
                 if (uiState.isSaving) {
@@ -484,7 +605,9 @@ fun PhotoEditorScreen(
                                 onDeleteSelectedText = {
                                     uiState.selectedTextId?.let { viewModel.deleteTextOverlay(it) }
                                 },
-                                onUpdateStyle = viewModel::updateSelectedTextStyle
+                                onUpdateStyle = viewModel::updateSelectedTextStyle,
+                                onUpdateScaleRotationLive = viewModel::updateSelectedTextScaleRotationLive,
+                                onCommit = viewModel::commitLiveState
                             )
                         }
                     }
@@ -554,19 +677,19 @@ private fun GeometryControlPanel(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Row(
                 modifier = Modifier
                     .weight(1f)
                     .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 FilterChip(
                     selected = subTab == 0,
                     onClick = { subTab = 0 },
-                    label = { Text("Recorte y giro", maxLines = 1, softWrap = false) }
+                    label = { Text("Recorte", maxLines = 1, softWrap = false) }
                 )
                 FilterChip(
                     selected = subTab == 1,
@@ -577,15 +700,15 @@ private fun GeometryControlPanel(
             if (!geom.isIdentity) {
                 TextButton(
                     onClick = onResetGeometry,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                 ) {
                     Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
+                    Spacer(modifier = Modifier.width(3.dp))
                     Text(
-                        text = "Restablecer",
+                        text = "Reiniciar",
+                        style = MaterialTheme.typography.labelMedium,
                         maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Clip
+                        softWrap = false
                     )
                 }
             }
@@ -1030,12 +1153,13 @@ private fun TextControlPanel(
         strokeColorArgb: Int?,
         clearStroke: Boolean,
         backgroundColorArgb: Int?,
-        clearBackground: Boolean,
-        scale: Float?
-    ) -> Unit
+        clearBackground: Boolean
+    ) -> Unit,
+    onUpdateScaleRotationLive: (scale: Float?, rotationDegrees: Float?) -> Unit,
+    onCommit: () -> Unit
 ) {
     val selectedText = uiState.liveState.texts.firstOrNull { it.id == uiState.selectedTextId }
-    var styleTarget by remember { mutableIntStateOf(0) } // 0: Texto, 1: Borde, 2: Fondo
+    var styleTarget by remember { mutableIntStateOf(0) } // 0: Color, 1: Borde, 2: Fondo, 3: Escala y rotacion
 
     Column(
         modifier = Modifier
@@ -1054,7 +1178,7 @@ private fun TextControlPanel(
             ) {
                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(4.dp))
-                Text("Añadir texto")
+                Text("Añadir texto", maxLines = 1, softWrap = false)
             }
 
             if (selectedText != null) {
@@ -1065,7 +1189,7 @@ private fun TextControlPanel(
                 ) {
                     Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Editar")
+                    Text("Editar", maxLines = 1, softWrap = false)
                 }
                 IconButton(onClick = onDeleteSelectedText) {
                     Icon(
@@ -1076,7 +1200,7 @@ private fun TextControlPanel(
                 }
             } else {
                 Text(
-                    text = "Arrastra o pellizca el texto sobre la foto",
+                    text = "Toca o arrastra el texto sobre la foto",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f)
@@ -1086,81 +1210,124 @@ private fun TextControlPanel(
 
         if (selectedText != null) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                ) {
-                    Text(
-                        text = "Editando: «${selectedText.text}»",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "${(selectedText.scale * 100).roundToInt()}%",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 FilterChip(
                     selected = styleTarget == 0,
                     onClick = { styleTarget = 0 },
-                    label = { Text("Color") }
+                    label = { Text("Color", maxLines = 1, softWrap = false) }
                 )
                 FilterChip(
                     selected = styleTarget == 1,
                     onClick = { styleTarget = 1 },
-                    label = { Text("Borde") }
+                    label = { Text("Borde", maxLines = 1, softWrap = false) }
                 )
                 FilterChip(
                     selected = styleTarget == 2,
                     onClick = { styleTarget = 2 },
-                    label = { Text("Fondo") }
+                    label = { Text("Fondo", maxLines = 1, softWrap = false) }
                 )
-                Spacer(modifier = Modifier.weight(1f))
-                Slider(
-                    value = selectedText.scale,
-                    onValueChange = { newScale ->
-                        onUpdateStyle(null, null, false, null, false, newScale)
-                    },
-                    valueRange = 0.45f..3.0f,
-                    modifier = Modifier.width(100.dp)
+                FilterChip(
+                    selected = styleTarget == 3,
+                    onClick = { styleTarget = 3 },
+                    label = { Text("Escala y rotación", maxLines = 1, softWrap = false) }
                 )
             }
 
-            val activeSwatch = when (styleTarget) {
-                0 -> selectedText.textColorArgb
-                1 -> selectedText.strokeColorArgb
-                else -> selectedText.backgroundColorArgb
-            }
-
-            ColorSwatchRow(
-                selectedColorArgb = activeSwatch,
-                includeNoneOption = styleTarget != 0,
-                onColorSelected = { chosen ->
-                    when (styleTarget) {
-                        0 -> onUpdateStyle(chosen, null, false, null, false, null)
-                        1 -> onUpdateStyle(null, chosen, chosen == null, null, false, null)
-                        else -> onUpdateStyle(null, null, false, chosen, chosen == null, null)
+            if (styleTarget == 3) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Escala",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "${(selectedText.scale * 100f).roundToInt()}%",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     }
+                    Slider(
+                        value = selectedText.scale,
+                        onValueChange = { onUpdateScaleRotationLive(it, null) },
+                        onValueChangeFinished = onCommit,
+                        valueRange = 0.45f..3.0f
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Rotación",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "${selectedText.rotationDegrees.roundToInt()}°",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            if (abs(selectedText.rotationDegrees) > 0.5f) {
+                                Text(
+                                    text = "0°",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            onUpdateScaleRotationLive(null, 0f)
+                                            onCommit()
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                    Slider(
+                        value = selectedText.rotationDegrees,
+                        onValueChange = { deg ->
+                            val snapped = if (abs(deg) < 2.5f) 0f else deg
+                            onUpdateScaleRotationLive(null, snapped)
+                        },
+                        onValueChangeFinished = onCommit,
+                        valueRange = -180f..180f
+                    )
                 }
-            )
+            } else {
+                val activeSwatch = when (styleTarget) {
+                    0 -> selectedText.textColorArgb
+                    1 -> selectedText.strokeColorArgb
+                    else -> selectedText.backgroundColorArgb
+                }
+
+                ColorSwatchRow(
+                    selectedColorArgb = activeSwatch,
+                    includeNoneOption = styleTarget != 0,
+                    onColorSelected = { chosen ->
+                        when (styleTarget) {
+                            0 -> onUpdateStyle(chosen, null, false, null, false)
+                            1 -> onUpdateStyle(null, chosen, chosen == null, null, false)
+                            else -> onUpdateStyle(null, null, false, chosen, chosen == null)
+                        }
+                    }
+                )
+            }
         }
     }
 }

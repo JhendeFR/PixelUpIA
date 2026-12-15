@@ -51,7 +51,7 @@ object EditorBitmapRenderer {
         afterAdjustments
     }
 
-    private fun applyGeometry(input: Bitmap, geometry: GeometryEdit): Bitmap {
+    internal fun applyGeometry(input: Bitmap, geometry: GeometryEdit): Bitmap {
         if (geometry.isIdentity) return input
 
         var current = input
@@ -339,6 +339,11 @@ object EditorBitmapRenderer {
             val padH = textSizePx * 0.45f
             val padV = textSizePx * 0.28f
 
+            canvas.save()
+            if (abs(item.rotationDegrees) >= 0.05f) {
+                canvas.rotate(item.rotationDegrees, cx, cy)
+            }
+
             item.backgroundColorArgb?.let { bgColor ->
                 val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = bgColor
@@ -365,6 +370,7 @@ object EditorBitmapRenderer {
             }
 
             canvas.drawText(item.text, cx, baselineY, fillPaint)
+            canvas.restore()
         }
     }
 }

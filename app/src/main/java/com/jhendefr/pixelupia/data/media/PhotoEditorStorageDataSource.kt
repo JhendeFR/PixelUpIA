@@ -4,6 +4,7 @@ import android.app.RecoverableSecurityException
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
@@ -61,11 +62,15 @@ class PhotoEditorStorageDataSource(
             }
 
             val sourceExifSnapshot = readBasicExifTags(sourcePhoto.uri)
-            val sourceBitmap = ImageUtils.loadCorrectlyOrientedBitmap(
-                context = context,
-                uri = sourcePhoto.uri,
-                maxDimension = 4096
-            ) ?: return@withContext EditorSaveResult.Error("No se pudo cargar la imagen original")
+            val sourceBitmap = if (editState.hasEnhancedBase) {
+                BitmapFactory.decodeFile(editState.enhancedBasePath)
+            } else {
+                ImageUtils.loadCorrectlyOrientedBitmap(
+                    context = context,
+                    uri = sourcePhoto.uri,
+                    maxDimension = 4096
+                )
+            } ?: return@withContext EditorSaveResult.Error("No se pudo cargar la imagen base")
 
             val rendered = try {
                 EditorBitmapRenderer.render(sourceBitmap, editState)
@@ -92,14 +97,28 @@ class PhotoEditorStorageDataSource(
         }
     }
 
+    suspend fun saveBitmapAsCopy(
+        sourcePhoto: Photo,
+        bitmap: Bitmap,
+        nameSuffix: String = "sr"
+    ): EditorSaveResult = withContext(Dispatchers.IO) {
+        try {
+            val exif = readBasicExifTags(sourcePhoto.uri)
+            saveAsCopy(sourcePhoto, bitmap, exif, nameSuffix)
+        } catch (e: Exception) {
+            EditorSaveResult.Error(e.message ?: "Error al guardar la copia mejorada")
+        }
+    }
+
     private fun saveAsCopy(
         sourcePhoto: Photo,
         bitmap: Bitmap,
-        exifTags: Map<String, String>
+        exifTags: Map<String, String>,
+        nameSuffix: String = "edit"
     ): EditorSaveResult {
         val baseName = sourcePhoto.name.substringBeforeLast('.').ifBlank { "PixelUp" }
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val displayName = "${baseName}_edit_$stamp.jpg"
+        val displayName = "${baseName}_${nameSuffix}_$stamp.jpg"
         val relativePath = resolveRelativePath(sourcePhoto.folderName)
 
         val values = ContentValues().apply {
