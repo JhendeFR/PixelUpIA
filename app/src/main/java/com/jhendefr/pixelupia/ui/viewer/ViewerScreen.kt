@@ -54,6 +54,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FileCopy
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
@@ -111,6 +112,11 @@ import com.jhendefr.pixelupia.ui.editor.PhotoEditorScreen
 import com.jhendefr.pixelupia.ui.editor.PhotoEditorViewModel
 import com.jhendefr.pixelupia.ui.gallery.sharePhotos
 import com.jhendefr.pixelupia.ui.theme.PixelUpIAMotion
+import com.jhendefr.pixelupia.ui.vault.PrivateVaultStoragePermissionDialog
+import com.jhendefr.pixelupia.ui.vault.VaultAuthDialog
+import com.jhendefr.pixelupia.ui.vault.VaultAuthDialogMode
+import com.jhendefr.pixelupia.ui.vault.buildAllFilesAccessIntent
+import com.jhendefr.pixelupia.ui.vault.hasAllFilesAccessPermission
 import com.jhendefr.pixelupia.ui.viewer.components.PhotoDetailsBottomSheet
 import com.jhendefr.pixelupia.ui.viewer.components.ZoomablePhotoStage
 import java.text.SimpleDateFormat
@@ -155,6 +161,12 @@ fun ViewerScreen(
         } else {
             viewModel.onEvent(ViewerEvent.OnIntentSenderDismissed)
         }
+    }
+
+    val allFilesAccessLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        viewModel.onEvent(ViewerEvent.OnVaultAllFilesPermissionResult(hasAllFilesAccessPermission()))
     }
 
     LaunchedEffect(uiState.pendingIntentSender) {
@@ -273,6 +285,29 @@ fun ViewerScreen(
         )
     }
 
+    if (uiState.showVaultSetupDialog) {
+        VaultAuthDialog(
+            mode = VaultAuthDialogMode.SETUP,
+            config = uiState.vaultConfig,
+            onVerifySecret = viewModel::verifyVaultSecret,
+            onConfigureAuth = { method, secret, bio ->
+                viewModel.onEvent(ViewerEvent.ConfigureVaultAndMove(method, secret, bio))
+            },
+            onAuthenticated = {},
+            onDismiss = { viewModel.onEvent(ViewerEvent.DismissVaultSetupDialog) }
+        )
+    }
+
+    if (uiState.showVaultAllFilesPermissionDialog) {
+        PrivateVaultStoragePermissionDialog(
+            onGrantPermission = {
+                viewModel.onEvent(ViewerEvent.DismissVaultAllFilesPermissionDialog(keepPendingAction = true))
+                allFilesAccessLauncher.launch(buildAllFilesAccessIntent(context))
+            },
+            onDismiss = { viewModel.onEvent(ViewerEvent.DismissVaultAllFilesPermissionDialog(keepPendingAction = false)) }
+        )
+    }
+
     // Hoja inferior de Detalles y EXIF (se abre con swipe-up o menu de 3 puntos)
     if (uiState.showDetailsSheet) {
         PhotoDetailsBottomSheet(
@@ -337,11 +372,12 @@ fun ViewerScreen(
     ) {
         HorizontalPager(
             state = pagerState,
+            key = { index -> uiState.photos.getOrNull(index)?.id ?: index },
             modifier = Modifier.fillMaxSize(),
             userScrollEnabled = !isPagerLocked,
             pageSpacing = 16.dp
         ) { page ->
-            val photo = uiState.photos[page]
+            val photo = uiState.photos.getOrNull(page) ?: return@HorizontalPager
             ZoomablePhotoStage(
                 photo = photo,
                 reloadVersion = if (photo.id == currentPhoto.id) uiState.imageReloadVersion else 0,
@@ -455,6 +491,20 @@ fun ViewerScreen(
                                     onClick = {
                                         showMoreMenu = false
                                         viewModel.onEvent(ViewerEvent.RequestMove(currentPhoto))
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Mover a carpeta segura", fontWeight = FontWeight.Medium) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Lock,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        viewModel.onEvent(ViewerEvent.RequestMoveToVault(currentPhoto))
                                     }
                                 )
                                 DropdownMenuItem(

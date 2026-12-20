@@ -35,4 +35,23 @@ class FavoritesLocalDataSource(context: Context) {
     fun isFavorite(photoId: Long): Boolean {
         return loadFavorites().contains(photoId)
     }
+
+    fun removeFavorites(photoIds: Collection<Long>) {
+        if (photoIds.isEmpty()) return
+        val current = loadFavorites().toMutableSet()
+        if (current.removeAll(photoIds.toSet())) {
+            prefs.edit().putStringSet(key, current.map { it.toString() }.toSet()).apply()
+            _favoritesFlow.value = current
+        }
+    }
+
+    fun pruneMissingIds(validPhotoIds: Set<Long>) {
+        val current = loadFavorites()
+        if (current.isEmpty()) return
+        val pruned = current.intersect(validPhotoIds)
+        if (pruned.size != current.size) {
+            prefs.edit().putStringSet(key, pruned.map { it.toString() }.toSet()).apply()
+            _favoritesFlow.value = pruned
+        }
+    }
 }

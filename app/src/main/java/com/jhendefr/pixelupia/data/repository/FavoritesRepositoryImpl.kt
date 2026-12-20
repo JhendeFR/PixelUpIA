@@ -10,4 +10,6 @@ class FavoritesRepositoryImpl(
     override fun observeFavoriteIds(): Flow<Set<Long>> = localDataSource.favoritesFlow
     override fun toggleFavorite(photoId: Long): Boolean = localDataSource.toggleFavorite(photoId)
     override fun isFavorite(photoId: Long): Boolean = localDataSource.isFavorite(photoId)
+    override fun removeFavorites(photoIds: Collection<Long>) = localDataSource.removeFavorites(photoIds)
+    override fun pruneMissingIds(validPhotoIds: Set<Long>) = localDataSource.pruneMissingIds(validPhotoIds)
 }

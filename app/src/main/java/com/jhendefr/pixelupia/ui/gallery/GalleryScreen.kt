@@ -130,8 +130,22 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.DataUsage
 import androidx.compose.material.icons.rounded.FileCopy
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.SortByAlpha
+import androidx.compose.material.icons.rounded.ViewAgenda
+import com.jhendefr.pixelupia.domain.model.AlbumViewMode
+import com.jhendefr.pixelupia.ui.albums.AlbumGroupDetailSheet
+import com.jhendefr.pixelupia.ui.albums.AlbumSelectionFloatingToolbar
+import com.jhendefr.pixelupia.ui.albums.AlbumViewModeCycleButton
+import com.jhendefr.pixelupia.ui.albums.AlbumsTabContent
+import com.jhendefr.pixelupia.ui.albums.AlbumsTopOptionsMenu
+import com.jhendefr.pixelupia.ui.albums.CreateAlbumFlowDialog
+import com.jhendefr.pixelupia.ui.albums.GroupAlbumsDialog
+import com.jhendefr.pixelupia.ui.albums.HiddenAlbumsSheet
+import com.jhendefr.pixelupia.ui.albums.PickAlbumCoverSheet
+import com.jhendefr.pixelupia.ui.albums.RenameAlbumOrGroupDialog
 import com.jhendefr.pixelupia.ui.common.ConfirmDeleteDialog
 import com.jhendefr.pixelupia.ui.common.FolderPickerDialog
 import com.jhendefr.pixelupia.ui.common.PixelUpLogoIcon
@@ -139,6 +153,11 @@ import com.jhendefr.pixelupia.ui.gallery.components.CreateFromSelectionSheet
 import com.jhendefr.pixelupia.ui.gallery.components.DynamicPhotoTimeline
 import com.jhendefr.pixelupia.ui.gallery.components.GalleryOptionsMenu
 import com.jhendefr.pixelupia.ui.theme.PixelUpIAMotion
+import com.jhendefr.pixelupia.ui.vault.PrivateVaultStoragePermissionDialog
+import com.jhendefr.pixelupia.ui.vault.VaultAuthDialog
+import com.jhendefr.pixelupia.ui.vault.VaultAuthDialogMode
+import com.jhendefr.pixelupia.ui.vault.buildAllFilesAccessIntent
+import com.jhendefr.pixelupia.ui.vault.hasAllFilesAccessPermission
 import java.util.ArrayList
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -147,37 +166,52 @@ fun GalleryScreen(
     viewModel: GalleryViewModel,
     onPhotoClick: (Photo, Boolean, String?) -> Unit = { _, _, _ -> },
     onAlbumClick: (Album) -> Unit = {},
+    onOpenFavorites: () -> Unit = {},
+    onOpenScreenshots: () -> Unit = {},
+    onOpenPrivateVault: () -> Unit = {},
     onAboutClick: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     var showOptionsMenu by remember { mutableStateOf(false) }
+    var showAlbumsOptionsMenu by remember { mutableStateOf(false) }
     val photosTimelineState = rememberLazyListState()
     val topBarScrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior(rememberTopAppBarState())
 
-    LaunchedEffect(uiState.isSelectionMode, uiState.selectedTab) {
+    LaunchedEffect(uiState.isAnySelectionMode, uiState.selectedTab) {
         topBarScrollBehavior.state.heightOffset = 0f
     }
 
+    LaunchedEffect(uiState.openPrivateVaultNonce) {
+        if (uiState.openPrivateVaultNonce > 0) {
+            viewModel.onEvent(GalleryEvent.ConsumeOpenPrivateVault)
+            onOpenPrivateVault()
+        }
+    }
+
     // Manejo de retroceso nativo de Android
-    BackHandler(enabled = uiState.isSelectionMode) {
+    BackHandler(enabled = uiState.isAlbumSelectionMode) {
+        viewModel.onEvent(GalleryEvent.ClearAlbumSelection)
+    }
+
+    BackHandler(enabled = !uiState.isAlbumSelectionMode && uiState.isSelectionMode) {
         viewModel.onEvent(GalleryEvent.ClearSelection)
     }
 
-    BackHandler(enabled = !uiState.isSelectionMode && uiState.selectedFaceCluster != null) {
+    BackHandler(enabled = !uiState.isAnySelectionMode && uiState.selectedFaceCluster != null) {
         viewModel.onEvent(GalleryEvent.SelectFaceCluster(null))
     }
 
-    BackHandler(enabled = !uiState.isSelectionMode && uiState.selectedFaceCluster == null && uiState.selectedIndexedFolderName != null) {
+    BackHandler(enabled = !uiState.isAnySelectionMode && uiState.selectedFaceCluster == null && uiState.selectedIndexedFolderName != null) {
         viewModel.onEvent(GalleryEvent.SelectIndexedFolder(null))
     }
 
-    BackHandler(enabled = !uiState.isSelectionMode && uiState.selectedFaceCluster == null && uiState.selectedIndexedFolderName == null && uiState.selectedSmartCollection != null) {
+    BackHandler(enabled = !uiState.isAnySelectionMode && uiState.selectedFaceCluster == null && uiState.selectedIndexedFolderName == null && uiState.selectedSmartCollection != null) {
         viewModel.onEvent(GalleryEvent.SelectSmartCollection(null))
     }
 
-    BackHandler(enabled = !uiState.isSelectionMode && uiState.selectedFaceCluster == null && uiState.selectedIndexedFolderName == null && uiState.selectedSmartCollection == null && uiState.selectedTab != GalleryTab.PHOTOS) {
+    BackHandler(enabled = !uiState.isAnySelectionMode && uiState.selectedFaceCluster == null && uiState.selectedIndexedFolderName == null && uiState.selectedSmartCollection == null && uiState.selectedTab != GalleryTab.PHOTOS) {
         viewModel.onEvent(GalleryEvent.SelectTab(GalleryTab.PHOTOS))
     }
 
@@ -206,6 +240,12 @@ fun GalleryScreen(
         } else {
             viewModel.onEvent(GalleryEvent.OnIntentSenderDismissed)
         }
+    }
+
+    val allFilesAccessLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        viewModel.onEvent(GalleryEvent.OnVaultAllFilesPermissionResult(hasAllFilesAccessPermission()))
     }
 
     LaunchedEffect(Unit) {
@@ -347,8 +387,159 @@ fun GalleryScreen(
         )
     }
 
+    // Dialogos y hojas de la pantalla de Albumes y Carpeta Privada
+    if (uiState.showCreateAlbumDialog) {
+        CreateAlbumFlowDialog(
+            allPhotos = uiState.photos,
+            existingAlbumNames = uiState.existingFolderNames,
+            onConfirmCreate = { name, chosen, move ->
+                viewModel.onEvent(GalleryEvent.CreateAlbumWithPhotos(name, chosen, move))
+            },
+            onDismiss = { viewModel.onEvent(GalleryEvent.ToggleCreateAlbumDialog(false)) }
+        )
+    }
+
+    if (uiState.showHiddenAlbumsSheet) {
+        HiddenAlbumsSheet(
+            hiddenAlbums = uiState.hiddenAlbums,
+            onOpenAlbum = { album ->
+                viewModel.onEvent(GalleryEvent.ToggleHiddenAlbumsSheet(false))
+                onAlbumClick(album)
+            },
+            onUnhideAlbum = { name -> viewModel.onEvent(GalleryEvent.UnhideAlbum(name)) },
+            onDismiss = { viewModel.onEvent(GalleryEvent.ToggleHiddenAlbumsSheet(false)) }
+        )
+    }
+
+    val pickCoverAlbum = uiState.pickCoverForAlbumName
+    if (pickCoverAlbum != null) {
+        val albumPhotos = remember(uiState.photos, pickCoverAlbum) {
+            uiState.photos.filter { it.folderName == pickCoverAlbum }
+        }
+        PickAlbumCoverSheet(
+            albumName = pickCoverAlbum,
+            albumPhotos = albumPhotos,
+            hasCustomCover = uiState.albumOrganization.customCovers.containsKey(pickCoverAlbum),
+            onSelectPhoto = { photo ->
+                viewModel.onEvent(GalleryEvent.SetAlbumCustomCover(pickCoverAlbum, photo.uri.toString()))
+            },
+            onResetCover = {
+                viewModel.onEvent(GalleryEvent.SetAlbumCustomCover(pickCoverAlbum, null))
+            },
+            onDismiss = { viewModel.onEvent(GalleryEvent.OpenPickAlbumCover(null)) }
+        )
+    }
+
+    if (uiState.showGroupAlbumsDialog && uiState.selectedAlbumNames.size >= 2) {
+        GroupAlbumsDialog(
+            selectedAlbumNames = uiState.selectedAlbumNames.toList(),
+            onConfirm = { groupName ->
+                viewModel.onEvent(GalleryEvent.ConfirmGroupSelectedAlbums(groupName))
+            },
+            onDismiss = { viewModel.onEvent(GalleryEvent.ToggleGroupAlbumsDialog(false)) }
+        )
+    }
+
+    if (uiState.showRenameAlbumDialog && uiState.selectedAlbumNames.size == 1) {
+        val currentName = uiState.selectedAlbumNames.first()
+        RenameAlbumOrGroupDialog(
+            title = "Renombrar álbum",
+            initialName = currentName,
+            supportingHint = "Las fotos se moverán al nuevo nombre de carpeta.",
+            onConfirm = { newName -> viewModel.onEvent(GalleryEvent.ConfirmRenameAlbum(newName)) },
+            onDismiss = { viewModel.onEvent(GalleryEvent.DismissRenameAlbumDialogs) }
+        )
+    }
+
+    val renameGroupTargetId = uiState.renameGroupId
+    if (renameGroupTargetId != null) {
+        val groupObj = uiState.albumOrganization.groups.firstOrNull { it.id == renameGroupTargetId }
+        if (groupObj != null) {
+            RenameAlbumOrGroupDialog(
+                title = "Renombrar grupo",
+                initialName = groupObj.name,
+                onConfirm = { newName -> viewModel.onEvent(GalleryEvent.ConfirmRenameGroup(renameGroupTargetId, newName)) },
+                onDismiss = { viewModel.onEvent(GalleryEvent.DismissRenameAlbumDialogs) }
+            )
+        }
+    }
+
+    val openGroupItem = uiState.openGroupItem
+    if (openGroupItem != null) {
+        AlbumGroupDetailSheet(
+            groupItem = openGroupItem,
+            customCovers = uiState.albumOrganization.customCovers,
+            onAlbumClick = onAlbumClick,
+            onRenameGroup = {
+                viewModel.onEvent(GalleryEvent.OpenAlbumGroupDetail(null))
+                viewModel.onEvent(GalleryEvent.OpenRenameGroup(openGroupItem.group.id))
+            },
+            onTogglePinGroup = { viewModel.onEvent(GalleryEvent.TogglePinGroup(openGroupItem.group.id)) },
+            onRemoveAlbumFromGroup = { albumName ->
+                viewModel.onEvent(GalleryEvent.RemoveAlbumFromGroup(openGroupItem.group.id, albumName))
+            },
+            onDissolveGroup = {
+                viewModel.onEvent(GalleryEvent.DissolveAlbumGroup(openGroupItem.group.id))
+            },
+            onDismiss = { viewModel.onEvent(GalleryEvent.OpenAlbumGroupDetail(null)) }
+        )
+    }
+
+    if (uiState.showAlbumDeleteConfirm && uiState.selectedAlbumNames.isNotEmpty()) {
+        ConfirmDeleteDialog(
+            count = uiState.selectedAlbumsPhotos.size.coerceAtLeast(1),
+            onConfirm = { viewModel.onEvent(GalleryEvent.ConfirmDeleteSelectedAlbums) },
+            onDismiss = { viewModel.onEvent(GalleryEvent.DismissAlbumDeleteDialog) }
+        )
+    }
+
+    if (uiState.showAlbumMovePicker && uiState.selectedAlbumNames.isNotEmpty()) {
+        FolderPickerDialog(
+            title = "Mover ${uiState.selectedAlbumsPhotos.size} fotos",
+            existingFolders = uiState.existingFolderNames.filterNot { it in uiState.selectedAlbumNames },
+            onFolderSelected = { folder -> viewModel.onEvent(GalleryEvent.ConfirmMoveSelectedAlbums(folder)) },
+            onDismiss = { viewModel.onEvent(GalleryEvent.DismissAlbumMoveDialog) }
+        )
+    }
+
+    if (uiState.showAlbumCopyPicker && uiState.selectedAlbumNames.isNotEmpty()) {
+        FolderPickerDialog(
+            title = "Copiar ${uiState.selectedAlbumsPhotos.size} fotos",
+            existingFolders = uiState.existingFolderNames,
+            onFolderSelected = { folder -> viewModel.onEvent(GalleryEvent.ConfirmCopySelectedAlbums(folder)) },
+            onDismiss = { viewModel.onEvent(GalleryEvent.DismissAlbumCopyDialog) }
+        )
+    }
+
+    if (uiState.showVaultAuthDialog) {
+        VaultAuthDialog(
+            mode = uiState.vaultAuthDialogMode,
+            config = uiState.vaultConfig,
+            onVerifySecret = viewModel::verifyVaultSecret,
+            onConfigureAuth = { method, secret, bio ->
+                viewModel.onEvent(GalleryEvent.OnVaultConfigured(method, secret, bio))
+            },
+            onAuthenticated = {
+                if (uiState.vaultAuthDialogMode == VaultAuthDialogMode.UNLOCK) {
+                    viewModel.onEvent(GalleryEvent.OnVaultAuthenticated)
+                }
+            },
+            onDismiss = { viewModel.onEvent(GalleryEvent.DismissVaultAuthDialog) }
+        )
+    }
+
+    if (uiState.showVaultAllFilesPermissionDialog) {
+        PrivateVaultStoragePermissionDialog(
+            onGrantPermission = {
+                viewModel.onEvent(GalleryEvent.DismissVaultAllFilesPermissionDialog(keepPendingAction = true))
+                allFilesAccessLauncher.launch(buildAllFilesAccessIntent(context))
+            },
+            onDismiss = { viewModel.onEvent(GalleryEvent.DismissVaultAllFilesPermissionDialog(keepPendingAction = false)) }
+        )
+    }
+
     Scaffold(
-        modifier = if (!uiState.isSelectionMode) {
+        modifier = if (!uiState.isAnySelectionMode) {
             Modifier.nestedScroll(topBarScrollBehavior.nestedScrollConnection)
         } else {
             Modifier
@@ -364,7 +555,7 @@ fun GalleryScreen(
         },
         topBar = {
             AnimatedContent(
-                targetState = uiState.isSelectionMode,
+                targetState = uiState.isAnySelectionMode,
                 transitionSpec = {
                     (fadeIn(animationSpec = PixelUpIAMotion.effectsFloatSpring) +
                             slideInVertically(animationSpec = PixelUpIAMotion.spatialIntOffsetSpring) { -it / 2 })
@@ -375,7 +566,49 @@ fun GalleryScreen(
                 },
                 label = "TopBarAnimation"
             ) { isSelection ->
-                if (isSelection) {
+                if (isSelection && uiState.isAlbumSelectionMode) {
+                    val albumCount = uiState.selectedAlbumNames.size
+                    val titleText = when {
+                        uiState.selectedAlbumGroupId != null -> "1 grupo seleccionado"
+                        albumCount == 1 -> "1 álbum seleccionado"
+                        else -> "$albumCount álbumes"
+                    }
+                    TopAppBar(
+                        title = {
+                            Text(
+                                text = titleText,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        navigationIcon = {
+                            IconButton(
+                                onClick = { viewModel.onEvent(GalleryEvent.ClearAlbumSelection) },
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "Cancelar selección")
+                            }
+                        },
+                        actions = {
+                            if (uiState.selectedAlbumGroupId == null) {
+                                IconButton(
+                                    onClick = { viewModel.onEvent(GalleryEvent.SelectAllAlbums) },
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Icon(Icons.Default.SelectAll, contentDescription = "Seleccionar todos los álbumes")
+                                }
+                            }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            titleContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            navigationIconContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            actionIconContentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    )
+                } else if (isSelection) {
                     val selectedCount = uiState.selectedPhotoIds.size
                     TopAppBar(
                         title = {
@@ -450,7 +683,7 @@ fun GalleryScreen(
                             }
                         },
                         actions = {
-                            if (uiState.selectedTab != GalleryTab.SMART_AI) {
+                            if (uiState.selectedTab == GalleryTab.PHOTOS) {
                                 Box {
                                     IconButton(
                                         onClick = { showOptionsMenu = true },
@@ -463,7 +696,7 @@ fun GalleryScreen(
                                     }
                                     GalleryOptionsMenu(
                                         expanded = showOptionsMenu,
-                                        showLayoutOptions = uiState.selectedTab == GalleryTab.PHOTOS,
+                                        showLayoutOptions = true,
                                         isDynamicDateLayoutEnabled = uiState.isDynamicDateLayoutEnabled,
                                         gridColumnCount = uiState.gridColumnCount,
                                         currentOrder = uiState.sortOrder,
@@ -476,6 +709,39 @@ fun GalleryScreen(
                                         },
                                         onSortChange = {
                                             viewModel.onEvent(GalleryEvent.ChangeSortOrder(it))
+                                        }
+                                    )
+                                }
+                            } else if (uiState.selectedTab == GalleryTab.ALBUMS) {
+                                // Selector unico de 5 vistas: 2 col, 3 col, 4 col, Lista vertical, Lista horizontal
+                                AlbumViewModeCycleButton(
+                                    viewMode = uiState.albumOrganization.viewMode,
+                                    onCycle = { viewModel.onEvent(GalleryEvent.ToggleAlbumViewMode) }
+                                )
+
+                                Box {
+                                    IconButton(
+                                        onClick = { showAlbumsOptionsMenu = true },
+                                        modifier = Modifier.minimumInteractiveComponentSize()
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.MoreVert,
+                                            contentDescription = "Opciones de álbumes"
+                                        )
+                                    }
+                                    AlbumsTopOptionsMenu(
+                                        expanded = showAlbumsOptionsMenu,
+                                        currentSortOrder = uiState.albumOrganization.sortOrder,
+                                        hiddenAlbumCount = uiState.hiddenAlbums.size,
+                                        onDismiss = { showAlbumsOptionsMenu = false },
+                                        onCreateAlbumClick = {
+                                            viewModel.onEvent(GalleryEvent.ToggleCreateAlbumDialog(true))
+                                        },
+                                        onHiddenAlbumsClick = {
+                                            viewModel.onEvent(GalleryEvent.ToggleHiddenAlbumsSheet(true))
+                                        },
+                                        onSortChange = { order ->
+                                            viewModel.onEvent(GalleryEvent.ChangeAlbumSortOrder(order))
                                         }
                                     )
                                 }
@@ -538,9 +804,34 @@ fun GalleryScreen(
                             )
                         }
                         GalleryTab.ALBUMS -> {
-                            AlbumGrid(
-                                albums = uiState.albums,
-                                onAlbumClick = onAlbumClick
+                            AlbumsTabContent(
+                                items = uiState.organizedAlbumItems,
+                                viewMode = uiState.albumOrganization.viewMode,
+                                sortOrder = uiState.albumOrganization.sortOrder,
+                                favoriteCount = uiState.activeFavoriteCount,
+                                screenshotSubAlbumCount = uiState.screenshotSubAlbums.size,
+                                screenshotTotalCount = uiState.totalScreenshotCount,
+                                faceClusterCount = uiState.faceClusters.size,
+                                selectedAlbumNames = uiState.selectedAlbumNames,
+                                selectedGroupId = uiState.selectedAlbumGroupId,
+                                onOpenFavorites = onOpenFavorites,
+                                onOpenScreenshots = onOpenScreenshots,
+                                onOpenPeopleAndPets = {
+                                    viewModel.onEvent(GalleryEvent.SelectTab(GalleryTab.SMART_AI))
+                                },
+                                onOpenPrivateVault = {
+                                    viewModel.onEvent(GalleryEvent.RequestOpenPrivateVault)
+                                },
+                                onAlbumClick = onAlbumClick,
+                                onGroupClick = { groupItem ->
+                                    viewModel.onEvent(GalleryEvent.OpenAlbumGroupDetail(groupItem.group.id))
+                                },
+                                onToggleAlbumSelection = { name ->
+                                    viewModel.onEvent(GalleryEvent.ToggleAlbumSelection(name))
+                                },
+                                onSelectGroup = { groupId ->
+                                    viewModel.onEvent(GalleryEvent.SelectAlbumGroup(groupId))
+                                }
                             )
                         }
                         GalleryTab.SMART_AI -> {
@@ -624,9 +915,14 @@ fun GalleryScreen(
                 }
             }
 
-            // BARRA FLOTANTE INFERIOR: NAVEGACION O ACCIONES POR LOTE (MATERIAL 3 EXPRESSIVE)
+            // BARRA FLOTANTE INFERIOR: NAVEGACION, SELECCION DE FOTOS O SELECCION DE ALBUMES
+            val bottomBarMode = when {
+                uiState.isAlbumSelectionMode -> 2
+                uiState.isSelectionMode -> 1
+                else -> 0
+            }
             AnimatedContent(
-                targetState = uiState.isSelectionMode,
+                targetState = bottomBarMode,
                 transitionSpec = {
                     (slideInVertically(animationSpec = PixelUpIAMotion.spatialIntOffsetSpring) { it } +
                             fadeIn(animationSpec = PixelUpIAMotion.effectsFloatSpring))
@@ -640,24 +936,75 @@ fun GalleryScreen(
                     .padding(bottom = 18.dp)
                     .navigationBarsPadding(),
                 label = "FloatingBottomBarTransition"
-            ) { isSelection ->
-                if (isSelection) {
-                    BatchSelectionFloatingToolbar(
-                        uiState = uiState,
-                        onShare = { sharePhotos(context, uiState.selectedPhotos) },
-                        onOpenCreateSheet = {
-                            viewModel.onEvent(GalleryEvent.ToggleCreateFromSelectionSheet(true))
-                        },
-                        onRequestMove = { viewModel.onEvent(GalleryEvent.RequestMoveSelected) },
-                        onRequestCopy = { viewModel.onEvent(GalleryEvent.RequestCopySelected) },
-                        onRequestDelete = { viewModel.onEvent(GalleryEvent.RequestDeleteSelected) },
-                        onEvent = viewModel::onEvent
-                    )
-                } else {
-                    FloatingNavigationDock(
-                        selectedTab = uiState.selectedTab,
-                        onSelectTab = { viewModel.onEvent(GalleryEvent.SelectTab(it)) }
-                    )
+            ) { mode ->
+                when (mode) {
+                    2 -> {
+                        val allPinned = uiState.selectedAlbumNames.isNotEmpty() &&
+                            uiState.selectedAlbumNames.all { it in uiState.albumOrganization.pinnedKeys }
+                        AlbumSelectionFloatingToolbar(
+                            selectedAlbumCount = uiState.selectedAlbumNames.size,
+                            selectedGroupItem = uiState.selectedGroupItem,
+                            areAllSelectedPinned = allPinned,
+                            onChangeCover = {
+                                uiState.selectedAlbumNames.firstOrNull()?.let { name ->
+                                    viewModel.onEvent(GalleryEvent.OpenPickAlbumCover(name))
+                                }
+                            },
+                            onGroupSelected = {
+                                viewModel.onEvent(GalleryEvent.ToggleGroupAlbumsDialog(true))
+                            },
+                            onHideSelected = {
+                                viewModel.onEvent(GalleryEvent.HideSelectedAlbums)
+                            },
+                            onShareSelected = {
+                                val photosToShare = uiState.selectedAlbumsPhotos.take(50)
+                                sharePhotos(context, photosToShare)
+                            },
+                            onMoveToPrivateVault = {
+                                viewModel.onEvent(GalleryEvent.RequestMoveSelectedAlbumsToVault)
+                            },
+                            onTogglePinSelected = {
+                                viewModel.onEvent(GalleryEvent.TogglePinSelectedAlbumsOrGroup)
+                            },
+                            onRenameSelected = {
+                                viewModel.onEvent(GalleryEvent.OpenRenameSelectedAlbumOrGroup)
+                            },
+                            onCopySelected = {
+                                viewModel.onEvent(GalleryEvent.RequestCopySelectedAlbums)
+                            },
+                            onMoveSelected = {
+                                viewModel.onEvent(GalleryEvent.RequestMoveSelectedAlbums)
+                            },
+                            onDeleteSelected = {
+                                viewModel.onEvent(GalleryEvent.RequestDeleteSelectedAlbums)
+                            },
+                            onDissolveGroup = {
+                                uiState.selectedAlbumGroupId?.let { id ->
+                                    viewModel.onEvent(GalleryEvent.DissolveAlbumGroup(id))
+                                }
+                            }
+                        )
+                    }
+                    1 -> {
+                        BatchSelectionFloatingToolbar(
+                            uiState = uiState,
+                            onShare = { sharePhotos(context, uiState.selectedPhotos) },
+                            onOpenCreateSheet = {
+                                viewModel.onEvent(GalleryEvent.ToggleCreateFromSelectionSheet(true))
+                            },
+                            onRequestMove = { viewModel.onEvent(GalleryEvent.RequestMoveSelected) },
+                            onRequestCopy = { viewModel.onEvent(GalleryEvent.RequestCopySelected) },
+                            onRequestMoveToVault = { viewModel.onEvent(GalleryEvent.RequestMoveSelectedPhotosToVault) },
+                            onRequestDelete = { viewModel.onEvent(GalleryEvent.RequestDeleteSelected) },
+                            onEvent = viewModel::onEvent
+                        )
+                    }
+                    else -> {
+                        FloatingNavigationDock(
+                            selectedTab = uiState.selectedTab,
+                            onSelectTab = { viewModel.onEvent(GalleryEvent.SelectTab(it)) }
+                        )
+                    }
                 }
             }
         }
@@ -711,6 +1058,7 @@ private fun BatchSelectionFloatingToolbar(
     onOpenCreateSheet: () -> Unit,
     onRequestMove: () -> Unit,
     onRequestCopy: () -> Unit,
+    onRequestMoveToVault: () -> Unit,
     onRequestDelete: () -> Unit,
     onEvent: (GalleryEvent) -> Unit
 ) {
@@ -936,6 +1284,20 @@ private fun BatchSelectionFloatingToolbar(
                             onClick = {
                                 showMoreBatchMenu = false
                                 onRequestCopy()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Mover a carpeta segura", fontWeight = FontWeight.Medium) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Lock,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            },
+                            onClick = {
+                                showMoreBatchMenu = false
+                                onRequestMoveToVault()
                             }
                         )
                         HorizontalDivider(

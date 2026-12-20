@@ -2,10 +2,21 @@ package com.jhendefr.pixelupia.ui.gallery
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.jhendefr.pixelupia.data.local.AlbumPreferencesDataSource
 import com.jhendefr.pixelupia.data.local.SmartGalleryPreferencesDataSource
+import com.jhendefr.pixelupia.data.media.ScreenshotMetadataExtractor
+import com.jhendefr.pixelupia.domain.model.AlbumDisplayItem
+import com.jhendefr.pixelupia.domain.model.AlbumOrganizationState
+import com.jhendefr.pixelupia.domain.model.AlbumViewMode
 import com.jhendefr.pixelupia.domain.model.MediaOperationResult
 import com.jhendefr.pixelupia.domain.model.Photo
+import com.jhendefr.pixelupia.domain.model.ScreenshotSubAlbum
+import com.jhendefr.pixelupia.domain.model.ScreenshotSubAlbumsOrganizationState
+import com.jhendefr.pixelupia.domain.model.VaultMoveResult
+import com.jhendefr.pixelupia.domain.repository.FavoritesRepository
+import com.jhendefr.pixelupia.domain.repository.PrivateVaultRepository
 import com.jhendefr.pixelupia.domain.usecase.*
+import com.jhendefr.pixelupia.ui.vault.VaultAuthDialogMode
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Dispatchers
@@ -37,9 +48,19 @@ class GalleryViewModel(
     private val context: android.content.Context? = null,
     private val smartGalleryDao: com.jhendefr.pixelupia.data.local.room.SmartGalleryDao? = null,
     private val generateSmartMemoriesUseCase: com.jhendefr.pixelupia.domain.usecase.GenerateSmartMemoriesUseCase? = null,
-    private val managePhotoTagsUseCase: com.jhendefr.pixelupia.domain.usecase.ManagePhotoTagsUseCase? = null
+    private val managePhotoTagsUseCase: com.jhendefr.pixelupia.domain.usecase.ManagePhotoTagsUseCase? = null,
+    private val albumPreferencesDataSource: AlbumPreferencesDataSource? = null,
+    private val screenshotMetadataExtractor: ScreenshotMetadataExtractor? = null,
+    private val privateVaultRepository: PrivateVaultRepository? = null,
+    private val favoritesRepository: FavoritesRepository? = null
 ) : ViewModel() {
 
+    private sealed interface PendingVaultAction {
+        object OpenVault : PendingVaultAction
+        data class MovePhotos(val photos: List<Photo>, val clearAlbumSelection: Boolean) : PendingVaultAction
+    }
+
+    private val buildAlbumDisplayListUseCase = BuildAlbumDisplayListUseCase()
     private val photoTagsManager = managePhotoTagsUseCase ?: smartGalleryDao?.let { com.jhendefr.pixelupia.domain.usecase.ManagePhotoTagsUseCase(it) }
 
     private val _uiState = MutableStateFlow(GalleryUiState())
@@ -48,11 +69,17 @@ class GalleryViewModel(
     private val _searchQueryFlow = MutableStateFlow("")
     private val _searchRefreshTrigger = MutableStateFlow(0L)
     private var lastBannedSearchBatch: Pair<String, List<Long>>? = null
+    private var pendingVaultAction: PendingVaultAction? = null
+    private var pendingAllFilesVaultMove: PendingVaultAction.MovePhotos? = null
+    private var pendingVaultStagedIds: List<String> = emptyList()
+    private var pendingAlbumRenameMigration: Pair<String, String>? = null
+    private var rawScreenshotSubAlbums: List<ScreenshotSubAlbum> = emptyList()
 
     private var cachedAllAppCollections: List<SmartCollectionItem> = emptyList()
     private var cachedAllVisualCollections: List<SmartCollectionItem> = emptyList()
     private var loadDataJob: Job? = null
     private var sortJob: Job? = null
+    private var screenshotsJob: Job? = null
     private var indexedFoldersJob: Job? = null
     private var clusterPhotosJob: Job? = null
     private var smartCollectionsJob: Job? = null
@@ -61,10 +88,79 @@ class GalleryViewModel(
         loadData()
         observeSmartPhotos()
         observePreferences()
+        observeAlbumPreferencesAndVault()
         observeFaceClusters()
         observeMemoryStories()
         observeSemanticPhotos()
         generateSmartMemories()
+    }
+
+    fun verifyVaultSecret(secret: String): Boolean {
+        return privateVaultRepository?.verifySecret(secret) ?: false
+    }
+
+    private fun observeAlbumPreferencesAndVault() {
+        albumPreferencesDataSource?.let { ds ->
+            viewModelScope.launch {
+                ds.state.collect { org ->
+                    recomputeOrganizedAlbums(_uiState.value.albums, org)
+                }
+            }
+            viewModelScope.launch {
+                ds.screenshotSubAlbumsState.collect { ssOrg ->
+                    recomputeScreenshotSubAlbums(rawScreenshotSubAlbums, ssOrg)
+                }
+            }
+        }
+        privateVaultRepository?.let { repo ->
+            viewModelScope.launch {
+                repo.config.collect { cfg ->
+                    _uiState.update { it.copy(vaultConfig = cfg) }
+                }
+            }
+        }
+    }
+
+    private fun recomputeOrganizedAlbums(
+        albums: List<com.jhendefr.pixelupia.domain.model.Album>,
+        org: AlbumOrganizationState
+    ) {
+        val result = buildAlbumDisplayListUseCase(albums, org)
+        _uiState.update {
+            it.copy(
+                albumOrganization = org,
+                organizedAlbumItems = result.visibleItems,
+                hiddenAlbums = result.hiddenAlbums
+            )
+        }
+    }
+
+    private fun recomputeScreenshotSubAlbums(
+        rawSubAlbums: List<ScreenshotSubAlbum>,
+        ssOrg: ScreenshotSubAlbumsOrganizationState
+    ) {
+        val organized = buildAlbumDisplayListUseCase.organizeScreenshotSubAlbums(rawSubAlbums, ssOrg)
+        val allShots = rawSubAlbums.flatMap { it.photos }.sortedByDescending { it.dateTaken }
+        _uiState.update {
+            it.copy(
+                screenshotSubAlbumsOrg = ssOrg,
+                screenshotSubAlbums = organized.visibleSubAlbums,
+                hiddenScreenshotSubAlbums = organized.hiddenSubAlbums,
+                allScreenshots = allShots
+            )
+        }
+    }
+
+    private fun refreshScreenshotSubAlbums(photos: List<Photo>) {
+        val extractor = screenshotMetadataExtractor ?: return
+        screenshotsJob?.cancel()
+        screenshotsJob = viewModelScope.launch {
+            val subAlbums = extractor.groupScreenshotsBySourceApp(photos)
+            rawScreenshotSubAlbums = subAlbums
+            val ssOrg = albumPreferencesDataSource?.screenshotSubAlbumsState?.value
+                ?: _uiState.value.screenshotSubAlbumsOrg
+            recomputeScreenshotSubAlbums(subAlbums, ssOrg)
+        }
     }
 
     private fun observeSemanticPhotos() {
@@ -284,7 +380,9 @@ class GalleryViewModel(
                 _uiState.update {
                     it.copy(
                         selectedTab = event.tab,
-                        selectedPhotoIds = emptySet()
+                        selectedPhotoIds = emptySet(),
+                        selectedAlbumNames = emptySet(),
+                        selectedAlbumGroupId = null
                     )
                 }
             }
@@ -780,16 +878,38 @@ class GalleryViewModel(
             }
 
             GalleryEvent.OnIntentSenderCompleted -> {
+                val wasVaultMove = pendingVaultStagedIds.isNotEmpty()
+                val vaultCount = pendingVaultStagedIds.size
+                pendingVaultStagedIds = emptyList()
+                pendingAlbumRenameMigration?.let { (oldName, newName) ->
+                    albumPreferencesDataSource?.migrateAlbumName(oldName, newName)
+                    pendingAlbumRenameMigration = null
+                }
                 _uiState.update {
                     it.copy(
                         pendingIntentSender = null,
                         selectedPhotoIds = emptySet(),
-                        userMessage = "Operacion completada con exito"
+                        selectedAlbumNames = emptySet(),
+                        selectedAlbumGroupId = null,
+                        userMessage = if (wasVaultMove) {
+                            if (vaultCount == 1) "1 imagen movida a Carpeta privada"
+                            else "$vaultCount imágenes movidas a Carpeta privada"
+                        } else {
+                            "Operación completada con éxito"
+                        }
                     )
                 }
                 loadData()
             }
             GalleryEvent.OnIntentSenderDismissed -> {
+                val toRollback = pendingVaultStagedIds
+                pendingVaultStagedIds = emptyList()
+                pendingAlbumRenameMigration = null
+                if (toRollback.isNotEmpty()) {
+                    viewModelScope.launch {
+                        privateVaultRepository?.rollbackStagedMove(toRollback)
+                    }
+                }
                 _uiState.update {
                     it.copy(pendingIntentSender = null)
                 }
@@ -972,6 +1092,427 @@ class GalleryViewModel(
             GalleryEvent.ClearAllInferences -> {
                 clearAllInferences()
             }
+
+            // --- Gestion de la Pantalla de Albumes ---
+            GalleryEvent.ToggleAlbumViewMode -> {
+                val next = _uiState.value.albumOrganization.viewMode.next()
+                albumPreferencesDataSource?.setViewMode(next)
+                    ?: recomputeOrganizedAlbums(_uiState.value.albums, _uiState.value.albumOrganization.copy(viewMode = next))
+            }
+            is GalleryEvent.ChangeAlbumSortOrder -> {
+                albumPreferencesDataSource?.setSortOrder(event.order)
+                    ?: recomputeOrganizedAlbums(_uiState.value.albums, _uiState.value.albumOrganization.copy(sortOrder = event.order))
+            }
+            is GalleryEvent.ToggleAlbumSelection -> {
+                val cur = _uiState.value.selectedAlbumNames.toMutableSet()
+                if (!cur.add(event.albumName)) cur.remove(event.albumName)
+                _uiState.update { it.copy(selectedAlbumNames = cur, selectedAlbumGroupId = null) }
+            }
+            is GalleryEvent.SelectAlbumGroup -> {
+                _uiState.update {
+                    it.copy(
+                        selectedAlbumGroupId = event.groupId,
+                        selectedAlbumNames = emptySet()
+                    )
+                }
+            }
+            GalleryEvent.SelectAllAlbums -> {
+                val allVisibleSingles = _uiState.value.organizedAlbumItems
+                    .filterIsInstance<AlbumDisplayItem.SingleAlbum>()
+                    .map { it.album.name }
+                    .toSet()
+                _uiState.update { it.copy(selectedAlbumNames = allVisibleSingles, selectedAlbumGroupId = null) }
+            }
+            GalleryEvent.ClearAlbumSelection -> {
+                _uiState.update { it.copy(selectedAlbumNames = emptySet(), selectedAlbumGroupId = null) }
+            }
+            is GalleryEvent.OpenAlbumGroupDetail -> {
+                _uiState.update { it.copy(openAlbumGroupId = event.groupId) }
+            }
+            is GalleryEvent.ToggleCreateAlbumDialog -> {
+                _uiState.update { it.copy(showCreateAlbumDialog = event.show) }
+            }
+            is GalleryEvent.CreateAlbumWithPhotos -> {
+                val cleanName = event.albumName.trim()
+                if (cleanName.isBlank() || event.photos.isEmpty()) return
+                _uiState.update { it.copy(showCreateAlbumDialog = false, isProcessingAction = true) }
+                viewModelScope.launch {
+                    val result = if (event.moveInsteadOfCopy) {
+                        movePhotosUseCase(event.photos, cleanName)
+                    } else {
+                        copyPhotosUseCase(event.photos, cleanName)
+                    }
+                    when (result) {
+                        is MediaOperationResult.Success -> {
+                            _uiState.update {
+                                it.copy(
+                                    isProcessingAction = false,
+                                    userMessage = "Álbum «$cleanName» creado con ${event.photos.size} fotos"
+                                )
+                            }
+                            loadData()
+                        }
+                        is MediaOperationResult.RequiresIntentSender -> {
+                            _uiState.update {
+                                it.copy(isProcessingAction = false, pendingIntentSender = result.intentSender)
+                            }
+                        }
+                        is MediaOperationResult.Failure -> {
+                            _uiState.update {
+                                it.copy(isProcessingAction = false, userMessage = result.message)
+                            }
+                        }
+                    }
+                }
+            }
+            is GalleryEvent.ToggleHiddenAlbumsSheet -> {
+                _uiState.update { it.copy(showHiddenAlbumsSheet = event.show) }
+            }
+            GalleryEvent.HideSelectedAlbums -> {
+                val names = _uiState.value.selectedAlbumNames
+                if (names.isNotEmpty()) {
+                    albumPreferencesDataSource?.hideAlbums(names)
+                    _uiState.update {
+                        it.copy(
+                            selectedAlbumNames = emptySet(),
+                            userMessage = if (names.size == 1) "Álbum ocultado" else "${names.size} álbumes ocultados"
+                        )
+                    }
+                }
+            }
+            is GalleryEvent.UnhideAlbum -> {
+                albumPreferencesDataSource?.unhideAlbum(event.albumName)
+                _uiState.update { it.copy(userMessage = "Álbum «${event.albumName}» visible de nuevo") }
+            }
+            is GalleryEvent.OpenPickAlbumCover -> {
+                _uiState.update { it.copy(pickCoverForAlbumName = event.albumName) }
+            }
+            is GalleryEvent.SetAlbumCustomCover -> {
+                albumPreferencesDataSource?.setCustomCover(event.albumName, event.coverUriString)
+                _uiState.update {
+                    it.copy(
+                        pickCoverForAlbumName = null,
+                        selectedAlbumNames = emptySet(),
+                        userMessage = if (event.coverUriString == null) "Portada automática restaurada"
+                        else "Portada de «${event.albumName}» actualizada"
+                    )
+                }
+            }
+            is GalleryEvent.ToggleGroupAlbumsDialog -> {
+                _uiState.update { it.copy(showGroupAlbumsDialog = event.show) }
+            }
+            is GalleryEvent.ConfirmGroupSelectedAlbums -> {
+                val names = _uiState.value.selectedAlbumNames.toList()
+                val created = albumPreferencesDataSource?.createGroup(event.groupName, names)
+                _uiState.update {
+                    it.copy(
+                        showGroupAlbumsDialog = false,
+                        selectedAlbumNames = emptySet(),
+                        userMessage = if (created != null) "Grupo «${created.name}» creado" else "Selecciona al menos 2 álbumes"
+                    )
+                }
+            }
+            GalleryEvent.OpenRenameSelectedAlbumOrGroup -> {
+                val groupId = _uiState.value.selectedAlbumGroupId
+                if (groupId != null) {
+                    _uiState.update { it.copy(renameGroupId = groupId) }
+                } else if (_uiState.value.selectedAlbumNames.size == 1) {
+                    _uiState.update { it.copy(showRenameAlbumDialog = true) }
+                }
+            }
+            is GalleryEvent.OpenRenameGroup -> {
+                _uiState.update { it.copy(renameGroupId = event.groupId) }
+            }
+            is GalleryEvent.ConfirmRenameAlbum -> {
+                val oldName = _uiState.value.selectedAlbumNames.firstOrNull() ?: return
+                val newName = event.newName.trim()
+                if (newName.isBlank() || newName == oldName) return
+                val albumPhotos = _uiState.value.photos.filter { it.folderName == oldName }
+                _uiState.update { it.copy(showRenameAlbumDialog = false, isProcessingAction = true) }
+                viewModelScope.launch {
+                    when (val res = movePhotosUseCase(albumPhotos, newName)) {
+                        is MediaOperationResult.Success -> {
+                            albumPreferencesDataSource?.migrateAlbumName(oldName, newName)
+                            _uiState.update {
+                                it.copy(
+                                    isProcessingAction = false,
+                                    selectedAlbumNames = emptySet(),
+                                    userMessage = "Álbum renombrado a «$newName»"
+                                )
+                            }
+                            loadData()
+                        }
+                        is MediaOperationResult.RequiresIntentSender -> {
+                            pendingAlbumRenameMigration = oldName to newName
+                            _uiState.update {
+                                it.copy(isProcessingAction = false, pendingIntentSender = res.intentSender)
+                            }
+                        }
+                        is MediaOperationResult.Failure -> {
+                            _uiState.update { it.copy(isProcessingAction = false, userMessage = res.message) }
+                        }
+                    }
+                }
+            }
+            is GalleryEvent.ConfirmRenameGroup -> {
+                albumPreferencesDataSource?.renameGroup(event.groupId, event.newName)
+                _uiState.update {
+                    it.copy(
+                        renameGroupId = null,
+                        selectedAlbumGroupId = null,
+                        userMessage = "Grupo renombrado a «${event.newName}»"
+                    )
+                }
+            }
+            GalleryEvent.DismissRenameAlbumDialogs -> {
+                _uiState.update { it.copy(showRenameAlbumDialog = false, renameGroupId = null) }
+            }
+            GalleryEvent.TogglePinSelectedAlbumsOrGroup -> {
+                val group = _uiState.value.selectedGroupItem
+                if (group != null) {
+                    val nowPinned = albumPreferencesDataSource?.togglePinned(group.group.pinKey) ?: false
+                    _uiState.update {
+                        it.copy(
+                            selectedAlbumGroupId = null,
+                            userMessage = if (nowPinned) "Grupo fijado arriba" else "Grupo desfijado"
+                        )
+                    }
+                } else {
+                    val names = _uiState.value.selectedAlbumNames
+                    if (names.isNotEmpty()) {
+                        val allPinned = names.all { it in _uiState.value.albumOrganization.pinnedKeys }
+                        albumPreferencesDataSource?.setPinned(names, !allPinned)
+                        _uiState.update {
+                            it.copy(
+                                selectedAlbumNames = emptySet(),
+                                userMessage = if (!allPinned) "Fijado arriba" else "Desfijado"
+                            )
+                        }
+                    }
+                }
+            }
+            is GalleryEvent.TogglePinGroup -> {
+                val pinKey = "${com.jhendefr.pixelupia.domain.model.AlbumGroup.GROUP_PIN_PREFIX}${event.groupId}"
+                val nowPinned = albumPreferencesDataSource?.togglePinned(pinKey) ?: false
+                _uiState.update {
+                    it.copy(userMessage = if (nowPinned) "Grupo fijado arriba" else "Grupo desfijado")
+                }
+            }
+            is GalleryEvent.RemoveAlbumFromGroup -> {
+                albumPreferencesDataSource?.removeAlbumFromGroup(event.groupId, event.albumName)
+                _uiState.update { it.copy(userMessage = "«${event.albumName}» sacado del grupo") }
+            }
+            is GalleryEvent.DissolveAlbumGroup -> {
+                albumPreferencesDataSource?.dissolveGroup(event.groupId)
+                _uiState.update {
+                    it.copy(
+                        selectedAlbumGroupId = null,
+                        openAlbumGroupId = if (it.openAlbumGroupId == event.groupId) null else it.openAlbumGroupId,
+                        userMessage = "Grupo desagrupado"
+                    )
+                }
+            }
+            GalleryEvent.RequestDeleteSelectedAlbums -> {
+                if (_uiState.value.selectedAlbumNames.isNotEmpty()) {
+                    _uiState.update { it.copy(showAlbumDeleteConfirm = true) }
+                }
+            }
+            GalleryEvent.DismissAlbumDeleteDialog -> {
+                _uiState.update { it.copy(showAlbumDeleteConfirm = false) }
+            }
+            GalleryEvent.ConfirmDeleteSelectedAlbums -> {
+                val targetPhotos = _uiState.value.selectedAlbumsPhotos
+                _uiState.update { it.copy(showAlbumDeleteConfirm = false, isProcessingAction = true) }
+                viewModelScope.launch {
+                    when (val res = deletePhotosUseCase(targetPhotos)) {
+                        is MediaOperationResult.Success -> {
+                            _uiState.update {
+                                it.copy(
+                                    isProcessingAction = false,
+                                    selectedAlbumNames = emptySet(),
+                                    userMessage = "Álbum eliminado (${targetPhotos.size} fotos)"
+                                )
+                            }
+                            loadData()
+                        }
+                        is MediaOperationResult.RequiresIntentSender -> {
+                            _uiState.update {
+                                it.copy(isProcessingAction = false, pendingIntentSender = res.intentSender)
+                            }
+                        }
+                        is MediaOperationResult.Failure -> {
+                            _uiState.update { it.copy(isProcessingAction = false, userMessage = res.message) }
+                        }
+                    }
+                }
+            }
+            GalleryEvent.RequestMoveSelectedAlbums -> {
+                if (_uiState.value.selectedAlbumNames.isNotEmpty()) {
+                    _uiState.update { it.copy(showAlbumMovePicker = true) }
+                }
+            }
+            GalleryEvent.DismissAlbumMoveDialog -> {
+                _uiState.update { it.copy(showAlbumMovePicker = false) }
+            }
+            is GalleryEvent.ConfirmMoveSelectedAlbums -> {
+                val targetPhotos = _uiState.value.selectedAlbumsPhotos
+                _uiState.update { it.copy(showAlbumMovePicker = false, isProcessingAction = true) }
+                viewModelScope.launch {
+                    when (val res = movePhotosUseCase(targetPhotos, event.targetFolder)) {
+                        is MediaOperationResult.Success -> {
+                            _uiState.update {
+                                it.copy(
+                                    isProcessingAction = false,
+                                    selectedAlbumNames = emptySet(),
+                                    userMessage = "${targetPhotos.size} fotos movidas a ${event.targetFolder}"
+                                )
+                            }
+                            loadData()
+                        }
+                        is MediaOperationResult.RequiresIntentSender -> {
+                            _uiState.update {
+                                it.copy(isProcessingAction = false, pendingIntentSender = res.intentSender)
+                            }
+                        }
+                        is MediaOperationResult.Failure -> {
+                            _uiState.update { it.copy(isProcessingAction = false, userMessage = res.message) }
+                        }
+                    }
+                }
+            }
+            GalleryEvent.RequestCopySelectedAlbums -> {
+                if (_uiState.value.selectedAlbumNames.isNotEmpty()) {
+                    _uiState.update { it.copy(showAlbumCopyPicker = true) }
+                }
+            }
+            GalleryEvent.DismissAlbumCopyDialog -> {
+                _uiState.update { it.copy(showAlbumCopyPicker = false) }
+            }
+            is GalleryEvent.ConfirmCopySelectedAlbums -> {
+                val targetPhotos = _uiState.value.selectedAlbumsPhotos
+                _uiState.update { it.copy(showAlbumCopyPicker = false, isProcessingAction = true) }
+                viewModelScope.launch {
+                    when (val res = copyPhotosUseCase(targetPhotos, event.targetFolder)) {
+                        is MediaOperationResult.Success -> {
+                            _uiState.update {
+                                it.copy(
+                                    isProcessingAction = false,
+                                    selectedAlbumNames = emptySet(),
+                                    userMessage = "${targetPhotos.size} fotos copiadas a ${event.targetFolder}"
+                                )
+                            }
+                            loadData()
+                        }
+                        is MediaOperationResult.RequiresIntentSender -> {
+                            _uiState.update {
+                                it.copy(isProcessingAction = false, pendingIntentSender = res.intentSender)
+                            }
+                        }
+                        is MediaOperationResult.Failure -> {
+                            _uiState.update { it.copy(isProcessingAction = false, userMessage = res.message) }
+                        }
+                    }
+                }
+            }
+
+            // --- Carpeta Privada (Espacio Seguro) ---
+            GalleryEvent.RequestOpenPrivateVault -> {
+                val repo = privateVaultRepository ?: return
+                pendingVaultAction = PendingVaultAction.OpenVault
+                _uiState.update {
+                    it.copy(
+                        showVaultAuthDialog = true,
+                        vaultAuthDialogMode = if (repo.config.value.isConfigured) {
+                            VaultAuthDialogMode.UNLOCK
+                        } else {
+                            VaultAuthDialogMode.SETUP
+                        }
+                    )
+                }
+            }
+            GalleryEvent.RequestMoveSelectedPhotosToVault -> {
+                val photosToMove = _uiState.value.selectedPhotos
+                if (photosToMove.isEmpty()) return
+                requestMovePhotosToVaultInternal(photosToMove, clearAlbumSelection = false)
+            }
+            GalleryEvent.RequestMoveSelectedAlbumsToVault -> {
+                val photosToMove = _uiState.value.selectedAlbumsPhotos
+                if (photosToMove.isEmpty()) return
+                requestMovePhotosToVaultInternal(photosToMove, clearAlbumSelection = true)
+            }
+            is GalleryEvent.OnVaultConfigured -> {
+                privateVaultRepository?.configureAuth(event.method, event.secret, event.biometric)
+                val action = pendingVaultAction
+                pendingVaultAction = null
+                _uiState.update { it.copy(showVaultAuthDialog = false) }
+                executePendingVaultAction(action)
+            }
+            GalleryEvent.OnVaultAuthenticated -> {
+                val action = pendingVaultAction
+                pendingVaultAction = null
+                _uiState.update { it.copy(showVaultAuthDialog = false) }
+                executePendingVaultAction(action)
+            }
+            GalleryEvent.ConsumeOpenPrivateVault -> {
+                _uiState.update { it.copy(openPrivateVaultNonce = 0) }
+            }
+            GalleryEvent.DismissVaultAuthDialog -> {
+                pendingVaultAction = null
+                _uiState.update { it.copy(showVaultAuthDialog = false) }
+            }
+            is GalleryEvent.OnVaultAllFilesPermissionResult -> {
+                val pending = pendingAllFilesVaultMove
+                pendingAllFilesVaultMove = null
+                _uiState.update { it.copy(showVaultAllFilesPermissionDialog = false) }
+                if (event.granted && pending != null) {
+                    movePhotosToVaultNow(pending.photos, pending.clearAlbumSelection)
+                }
+            }
+            is GalleryEvent.DismissVaultAllFilesPermissionDialog -> {
+                if (!event.keepPendingAction) pendingAllFilesVaultMove = null
+                _uiState.update { it.copy(showVaultAllFilesPermissionDialog = false) }
+            }
+
+            // --- Sub-albumes de Capturas de pantalla ---
+            GalleryEvent.CycleScreenshotSubAlbumsViewMode -> {
+                albumPreferencesDataSource?.cycleScreenshotViewMode()
+                    ?: recomputeScreenshotSubAlbums(
+                        rawScreenshotSubAlbums,
+                        _uiState.value.screenshotSubAlbumsOrg.copy(
+                            viewMode = _uiState.value.screenshotSubAlbumsOrg.viewMode.next()
+                        )
+                    )
+            }
+            is GalleryEvent.ChangeScreenshotSubAlbumsSortOrder -> {
+                albumPreferencesDataSource?.setScreenshotSortOrder(event.order)
+                    ?: recomputeScreenshotSubAlbums(
+                        rawScreenshotSubAlbums,
+                        _uiState.value.screenshotSubAlbumsOrg.copy(sortOrder = event.order)
+                    )
+            }
+            is GalleryEvent.TogglePinScreenshotSubAlbums -> {
+                albumPreferencesDataSource?.setScreenshotSubAlbumsPinned(event.appKeys, event.pin)
+                _uiState.update {
+                    it.copy(userMessage = if (event.pin) "Sub-álbum fijado arriba" else "Sub-álbum desfijado")
+                }
+            }
+            is GalleryEvent.HideScreenshotSubAlbums -> {
+                albumPreferencesDataSource?.hideScreenshotSubAlbums(event.appKeys)
+                _uiState.update {
+                    it.copy(
+                        userMessage = if (event.appKeys.size == 1) "Sub-álbum ocultado"
+                        else "${event.appKeys.size} sub-álbumes ocultados"
+                    )
+                }
+            }
+            is GalleryEvent.UnhideScreenshotSubAlbum -> {
+                albumPreferencesDataSource?.unhideScreenshotSubAlbum(event.appKey)
+                _uiState.update { it.copy(userMessage = "Sub-álbum visible de nuevo") }
+            }
+            is GalleryEvent.RenameScreenshotSubAlbum -> {
+                albumPreferencesDataSource?.renameScreenshotSubAlbum(event.canonicalAppKey, event.newDisplayName)
+                _uiState.update { it.copy(userMessage = "Sub-álbum renombrado a «${event.newDisplayName}»") }
+            }
         }
     }
 
@@ -1063,16 +1604,28 @@ class GalleryViewModel(
                     }
                 }
                 .collect { (photos, albums, favorites) ->
+                    // Podar IDs huerfanos de favoritos (ej. borrados o movidos a Carpeta Privada)
+                    val validPhotoIds = photos.map { it.id }.toSet()
+                    if (favorites.any { it !in validPhotoIds }) {
+                        favoritesRepository?.pruneMissingIds(validPhotoIds)
+                    }
+                    val activeFavorites = favorites.intersect(validPhotoIds)
                     val collages = smartCollageGenerator.generateSuggestedCollages(photos)
+                    val org = albumPreferencesDataSource?.state?.value ?: _uiState.value.albumOrganization
+                    val organized = buildAlbumDisplayListUseCase(albums, org)
                     _uiState.update {
                         it.copy(
                             isLoading = false,
                             photos = photos,
                             albums = albums,
-                            favoritePhotoIds = favorites,
+                            albumOrganization = org,
+                            organizedAlbumItems = organized.visibleItems,
+                            hiddenAlbums = organized.hiddenAlbums,
+                            favoritePhotoIds = activeFavorites,
                             smartCollages = collages
                         )
                     }
+                    refreshScreenshotSubAlbums(photos)
                     observeIndexedFolders(photos, _uiState.value.chosenIndexFolders)
                     observeSmartCollections(photos)
                 }
@@ -1191,6 +1744,81 @@ class GalleryViewModel(
             }
             if (_uiState.value.photos.isNotEmpty()) {
                 observeIndexedFolders(_uiState.value.photos, _uiState.value.chosenIndexFolders)
+            }
+        }
+    }
+
+    private fun requestMovePhotosToVaultInternal(photos: List<Photo>, clearAlbumSelection: Boolean) {
+        val repo = privateVaultRepository ?: return
+        if (!repo.config.value.isConfigured) {
+            pendingVaultAction = PendingVaultAction.MovePhotos(photos, clearAlbumSelection)
+            _uiState.update {
+                it.copy(
+                    showVaultAuthDialog = true,
+                    vaultAuthDialogMode = VaultAuthDialogMode.SETUP
+                )
+            }
+        } else {
+            movePhotosToVaultNow(photos, clearAlbumSelection)
+        }
+    }
+
+    private fun executePendingVaultAction(action: PendingVaultAction?) {
+        when (action) {
+            PendingVaultAction.OpenVault -> {
+                _uiState.update { it.copy(openPrivateVaultNonce = it.openPrivateVaultNonce + 1) }
+            }
+            is PendingVaultAction.MovePhotos -> {
+                movePhotosToVaultNow(action.photos, action.clearAlbumSelection)
+            }
+            null -> Unit
+        }
+    }
+
+    private fun movePhotosToVaultNow(photos: List<Photo>, clearAlbumSelection: Boolean) {
+        val repo = privateVaultRepository ?: return
+        _uiState.update { it.copy(isProcessingAction = true) }
+        viewModelScope.launch {
+            when (val res = repo.movePhotosToVault(photos)) {
+                is VaultMoveResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            isProcessingAction = false,
+                            selectedPhotoIds = emptySet(),
+                            selectedAlbumNames = if (clearAlbumSelection) emptySet() else it.selectedAlbumNames,
+                            selectedAlbumGroupId = if (clearAlbumSelection) null else it.selectedAlbumGroupId,
+                            userMessage = if (res.movedCount == 1) "1 imagen movida a Carpeta privada"
+                            else "${res.movedCount} imágenes movidas a Carpeta privada"
+                        )
+                    }
+                    loadData()
+                }
+                is VaultMoveResult.RequiresAllFilesAccess -> {
+                    pendingAllFilesVaultMove = PendingVaultAction.MovePhotos(photos, clearAlbumSelection)
+                    _uiState.update {
+                        it.copy(
+                            isProcessingAction = false,
+                            showVaultAllFilesPermissionDialog = true
+                        )
+                    }
+                }
+                is VaultMoveResult.RequiresDeleteConfirmation -> {
+                    pendingVaultStagedIds = res.stagedVaultIds
+                    _uiState.update {
+                        it.copy(
+                            isProcessingAction = false,
+                            pendingIntentSender = res.intentSender
+                        )
+                    }
+                }
+                is VaultMoveResult.Failure -> {
+                    _uiState.update {
+                        it.copy(
+                            isProcessingAction = false,
+                            userMessage = res.message
+                        )
+                    }
+                }
             }
         }
     }

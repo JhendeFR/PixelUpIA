@@ -9,8 +9,15 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,13 +55,23 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -161,10 +178,24 @@ private fun openEmailClient(context: Context, email: String) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AboutScreen(
-    onBackClick: () -> Unit
+    onBackClick: () -> Unit,
+    onOpenEasterEgg: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     val metadata = remember(context) { readAppBuildMetadata(context) }
+
+    var logoTapCount by remember { mutableIntStateOf(0) }
+    val logoBounceScale = remember { Animatable(1f) }
+    val logoTilt = remember { Animatable(0f) }
+
+    LaunchedEffect(logoTapCount) {
+        if (logoTapCount in 1..9) {
+            delay(2800L)
+            logoTapCount = 0
+        }
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -209,18 +240,64 @@ fun AboutScreen(
                     .padding(horizontal = 20.dp, vertical = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Hero de marca Material 3 Expressive con logo reactivo
+                // Hero de marca Material 3 Expressive con logo reactivo (10 toques -> Easter Egg)
                 Spacer(modifier = Modifier.height(8.dp))
                 Surface(
                     shape = RoundedCornerShape(26.dp),
                     shadowElevation = 6.dp,
                     tonalElevation = 4.dp,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .graphicsLayer {
+                            scaleX = logoBounceScale.value
+                            scaleY = logoBounceScale.value
+                            rotationZ = logoTilt.value
+                        }
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            val next = logoTapCount + 1
+                            scope.launch {
+                                logoBounceScale.snapTo(0.88f)
+                                logoBounceScale.animateTo(
+                                    1f,
+                                    spring(dampingRatio = 0.42f, stiffness = Spring.StiffnessMedium)
+                                )
+                            }
+                            scope.launch {
+                                logoTilt.snapTo(if (next % 2 == 0) 7f else -7f)
+                                logoTilt.animateTo(0f, spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessMedium))
+                            }
+                            if (next >= 10) {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                logoTapCount = 0
+                                onOpenEasterEgg()
+                            } else {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                logoTapCount = next
+                            }
+                        }
                 ) {
                     PixelUpLogoIcon(
                         size = 88.dp,
                         shape = RoundedCornerShape(26.dp),
                         contentDescription = "Logo de PixelUp IA"
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = logoTapCount in 5..9,
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    val remaining = 10 - logoTapCount
+                    Text(
+                        text = if (remaining == 1) "1 toque más..." else "$remaining toques más...",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(top = 8.dp)
                     )
                 }
 

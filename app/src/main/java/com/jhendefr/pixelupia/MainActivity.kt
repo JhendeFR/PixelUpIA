@@ -20,11 +20,14 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.jhendefr.pixelupia.data.local.AlbumPreferencesDataSource
 import com.jhendefr.pixelupia.data.local.FavoritesLocalDataSource
+import com.jhendefr.pixelupia.data.local.PrivateVaultDataSource
 import com.jhendefr.pixelupia.data.local.room.SnapVaultDatabase
 import com.jhendefr.pixelupia.data.media.MediaStoreLocalDataSource
 import com.jhendefr.pixelupia.data.media.PhotoEditorStorageDataSource
 import com.jhendefr.pixelupia.data.media.PhotoExifMetadataDataSource
+import com.jhendefr.pixelupia.data.media.ScreenshotMetadataExtractor
 import com.jhendefr.pixelupia.data.ml.BarcodeDataSource
 import com.jhendefr.pixelupia.data.ml.EntityExtractionDataSource
 import com.jhendefr.pixelupia.data.ml.FaceDetectionDataSource
@@ -36,11 +39,14 @@ import com.jhendefr.pixelupia.data.repository.FavoritesRepositoryImpl
 import com.jhendefr.pixelupia.data.repository.MediaRepositoryImpl
 import com.jhendefr.pixelupia.data.repository.PhotoDetailsRepositoryImpl
 import com.jhendefr.pixelupia.data.repository.PhotoEditorRepositoryImpl
+import com.jhendefr.pixelupia.data.repository.PrivateVaultRepositoryImpl
 import com.jhendefr.pixelupia.data.repository.SmartPhotoRepositoryImpl
 import com.jhendefr.pixelupia.data.repository.SuperResolutionRepositoryImpl
 import com.jhendefr.pixelupia.data.worker.WorkManagerScheduler
 import com.jhendefr.pixelupia.domain.usecase.*
 import com.jhendefr.pixelupia.ui.about.AboutScreen
+import com.jhendefr.pixelupia.ui.about.PixelDropEasterEggScreen
+import com.jhendefr.pixelupia.ui.albums.ScreenshotsSubAlbumsScreen
 import com.jhendefr.pixelupia.ui.gallery.AlbumDetailScreen
 import com.jhendefr.pixelupia.ui.gallery.AlbumDetailViewModel
 import com.jhendefr.pixelupia.ui.gallery.GalleryEvent
@@ -48,8 +54,11 @@ import com.jhendefr.pixelupia.ui.gallery.GalleryScreen
 import com.jhendefr.pixelupia.ui.gallery.GalleryTab
 import com.jhendefr.pixelupia.ui.gallery.GalleryViewModel
 import com.jhendefr.pixelupia.ui.theme.PixelUpIATheme
+import com.jhendefr.pixelupia.ui.vault.PrivateVaultScreen
 import com.jhendefr.pixelupia.ui.viewer.ViewerScreen
 import com.jhendefr.pixelupia.ui.viewer.ViewerViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.getValue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -68,6 +77,15 @@ class MainActivity : ComponentActivity() {
         val favoritesDataSource = FavoritesLocalDataSource(applicationContext)
         val favoritesRepository = FavoritesRepositoryImpl(favoritesDataSource)
         val repository = MediaRepositoryImpl(applicationContext, mediaStoreDataSource)
+        val albumPreferencesDataSource = AlbumPreferencesDataSource(applicationContext)
+        val screenshotMetadataExtractor = ScreenshotMetadataExtractor(applicationContext)
+        val privateVaultDataSource = PrivateVaultDataSource(applicationContext)
+        val privateVaultRepository = PrivateVaultRepositoryImpl(
+            context = applicationContext,
+            vaultDataSource = privateVaultDataSource,
+            mediaRepository = repository,
+            favoritesRepository = favoritesRepository
+        )
 
         val snapVaultDb = SnapVaultDatabase.getInstance(applicationContext)
         val photoExifDataSource = PhotoExifMetadataDataSource(applicationContext)
@@ -183,7 +201,11 @@ class MainActivity : ComponentActivity() {
                     context = applicationContext,
                     smartGalleryDao = snapVaultDb.smartGalleryDao(),
                     generateSmartMemoriesUseCase = generateSmartMemoriesUseCase,
-                    managePhotoTagsUseCase = managePhotoTagsUseCase
+                    managePhotoTagsUseCase = managePhotoTagsUseCase,
+                    albumPreferencesDataSource = albumPreferencesDataSource,
+                    screenshotMetadataExtractor = screenshotMetadataExtractor,
+                    privateVaultRepository = privateVaultRepository,
+                    favoritesRepository = favoritesRepository
                 ) as T
             }
         }
@@ -218,6 +240,17 @@ class MainActivity : ComponentActivity() {
                                 onAlbumClick = { album ->
                                     navController.navigate("album_detail/${Uri.encode(album.name)}")
                                 },
+                                onOpenFavorites = {
+                                    val favName = Uri.encode(GetFavoritePhotosUseCase.VIRTUAL_FAVORITES_ALBUM_NAME)
+                                    val colId = Uri.encode(GetFavoritePhotosUseCase.VIRTUAL_FAVORITES_COLLECTION_ID)
+                                    navController.navigate("album_detail/$favName?collectionId=$colId")
+                                },
+                                onOpenScreenshots = {
+                                    navController.navigate("screenshots")
+                                },
+                                onOpenPrivateVault = {
+                                    navController.navigate("private_vault")
+                                },
                                 onAboutClick = {
                                     navController.navigate("about")
                                 }
@@ -227,16 +260,75 @@ class MainActivity : ComponentActivity() {
                         // 1.5. Informacion de la App
                         composable("about") {
                             AboutScreen(
+                                onBackClick = { navController.popBackStack() },
+                                onOpenEasterEgg = { navController.navigate("easter_egg") }
+                            )
+                        }
+
+                        // 1.55. Easter Egg Pixel Drop M3 Expressive (10 toques en el logo)
+                        composable("easter_egg") {
+                            PixelDropEasterEggScreen(
                                 onBackClick = { navController.popBackStack() }
                             )
                         }
 
-                        // 2. Detalle del Album
+                        // 1.6. Sub-albumes de Capturas de pantalla
+                        composable("screenshots") {
+                            val galleryState by galleryViewModel.uiState.collectAsStateWithLifecycle()
+                            ScreenshotsSubAlbumsScreen(
+                                visibleSubAlbums = galleryState.screenshotSubAlbums,
+                                hiddenSubAlbums = galleryState.hiddenScreenshotSubAlbums,
+                                allScreenshots = galleryState.allScreenshots,
+                                organization = galleryState.screenshotSubAlbumsOrg,
+                                onCycleViewMode = { galleryViewModel.onEvent(GalleryEvent.CycleScreenshotSubAlbumsViewMode) },
+                                onChangeSortOrder = { galleryViewModel.onEvent(GalleryEvent.ChangeScreenshotSubAlbumsSortOrder(it)) },
+                                onTogglePinSubAlbums = { keys, pin ->
+                                    galleryViewModel.onEvent(GalleryEvent.TogglePinScreenshotSubAlbums(keys, pin))
+                                },
+                                onHideSubAlbums = { keys ->
+                                    galleryViewModel.onEvent(GalleryEvent.HideScreenshotSubAlbums(keys))
+                                },
+                                onUnhideSubAlbum = { key ->
+                                    galleryViewModel.onEvent(GalleryEvent.UnhideScreenshotSubAlbum(key))
+                                },
+                                onRenameSubAlbum = { canonicalKey, newName ->
+                                    galleryViewModel.onEvent(GalleryEvent.RenameScreenshotSubAlbum(canonicalKey, newName))
+                                },
+                                onSubAlbumClick = { subAlbum ->
+                                    val nameEnc = Uri.encode(subAlbum.displayName)
+                                    val colEnc = Uri.encode("${AlbumDetailViewModel.SCREENSHOT_APP_COLLECTION_PREFIX}${subAlbum.appName}")
+                                    navController.navigate("album_detail/$nameEnc?collectionId=$colEnc")
+                                },
+                                onPhotoClick = { photo ->
+                                    navController.navigate("viewer/${photo.id}?fromAi=false")
+                                },
+                                onBackClick = { navController.popBackStack() }
+                            )
+                        }
+
+                        // 1.7. Carpeta Privada (Espacio Seguro)
+                        composable("private_vault") {
+                            val galleryState by galleryViewModel.uiState.collectAsStateWithLifecycle()
+                            PrivateVaultScreen(
+                                vaultRepository = privateVaultRepository,
+                                allGalleryPhotos = galleryState.photos,
+                                onGalleryChanged = { galleryViewModel.onEvent(GalleryEvent.Refresh) },
+                                onBackClick = { navController.popBackStack() }
+                            )
+                        }
+
+                        // 2. Detalle del Album (carpetas fisicas, Favoritos o sub-albumes de Capturas)
                         composable(
-                            route = "album_detail/{albumName}",
-                            arguments = listOf(navArgument("albumName") { type = NavType.StringType })
+                            route = "album_detail/{albumName}?collectionId={collectionId}",
+                            arguments = listOf(
+                                navArgument("albumName") { type = NavType.StringType },
+                                navArgument("collectionId") { type = NavType.StringType; nullable = true }
+                            )
                         ) { backStackEntry ->
-                            val albumName = backStackEntry.arguments?.getString("albumName") ?: ""
+                            val rawAlbumName = backStackEntry.arguments?.getString("albumName") ?: ""
+                            val albumName = Uri.decode(rawAlbumName)
+                            val rawCollectionId = backStackEntry.arguments?.getString("collectionId")
+                            val collectionId = if (rawCollectionId != null) Uri.decode(rawCollectionId) else null
 
                             val detailViewModel: AlbumDetailViewModel = viewModel(
                                 factory = object : ViewModelProvider.Factory {
@@ -244,11 +336,15 @@ class MainActivity : ComponentActivity() {
                                     override fun <T : ViewModel> create(modelClass: Class<T>): T {
                                         return AlbumDetailViewModel(
                                             albumName = albumName,
+                                            collectionId = collectionId,
                                             getPhotosUseCase = getPhotosUseCase,
                                             getAlbumsUseCase = getAlbumsUseCase,
                                             deletePhotosUseCase = deletePhotosUseCase,
                                             movePhotosUseCase = movePhotosUseCase,
-                                            copyPhotosUseCase = copyPhotosUseCase
+                                            copyPhotosUseCase = copyPhotosUseCase,
+                                            getFavoritePhotosUseCase = getFavoritePhotosUseCase,
+                                            screenshotMetadataExtractor = screenshotMetadataExtractor,
+                                            privateVaultRepository = privateVaultRepository
                                         ) as T
                                     }
                                 }
@@ -256,9 +352,17 @@ class MainActivity : ComponentActivity() {
 
                             AlbumDetailScreen(
                                 viewModel = detailViewModel,
-                                onBackClick = { navController.popBackStack() },
+                                onBackClick = {
+                                    galleryViewModel.onEvent(GalleryEvent.Refresh)
+                                    navController.popBackStack()
+                                },
                                 onPhotoClick = { photo ->
-                                    navController.navigate("viewer/${photo.id}?albumName=${Uri.encode(albumName)}&fromAi=false")
+                                    val route = if (!collectionId.isNullOrBlank()) {
+                                        "viewer/${photo.id}?fromAi=false&collectionId=${Uri.encode(collectionId)}"
+                                    } else {
+                                        "viewer/${photo.id}?albumName=${Uri.encode(albumName)}&fromAi=false"
+                                    }
+                                    navController.navigate(route)
                                 }
                             )
                         }
@@ -300,7 +404,9 @@ class MainActivity : ComponentActivity() {
                                             getFavoritePhotosUseCase = getFavoritePhotosUseCase,
                                             getSmartCollectionsUseCase = getSmartCollectionsUseCase,
                                             searchSmartPhotosUseCase = searchSmartPhotosUseCase,
-                                            getPhotosForClusterUseCase = getPhotosForClusterUseCase
+                                            getPhotosForClusterUseCase = getPhotosForClusterUseCase,
+                                            screenshotMetadataExtractor = screenshotMetadataExtractor,
+                                            privateVaultRepository = privateVaultRepository
                                         ) as T
                                     }
                                 }
@@ -319,7 +425,10 @@ class MainActivity : ComponentActivity() {
                                     galleryViewModel.onEvent(GalleryEvent.UpdateSmartSearchQuery(query))
                                     navController.popBackStack("gallery", inclusive = false)
                                 },
-                                onBackClick = { navController.popBackStack() }
+                                onBackClick = {
+                                    galleryViewModel.onEvent(GalleryEvent.Refresh)
+                                    navController.popBackStack()
+                                }
                             )
                         }
                     }

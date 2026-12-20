@@ -2,10 +2,18 @@ package com.jhendefr.pixelupia.ui.gallery
 
 import android.content.IntentSender
 import com.jhendefr.pixelupia.domain.model.Album
+import com.jhendefr.pixelupia.domain.model.AlbumDisplayItem
+import com.jhendefr.pixelupia.domain.model.AlbumOrganizationState
+import com.jhendefr.pixelupia.domain.model.AlbumSortOrder
 import com.jhendefr.pixelupia.domain.model.IndexedFolderInfo
 import com.jhendefr.pixelupia.domain.model.Photo
+import com.jhendefr.pixelupia.domain.model.ScreenshotSubAlbum
+import com.jhendefr.pixelupia.domain.model.ScreenshotSubAlbumsOrganizationState
 import com.jhendefr.pixelupia.domain.model.SortOrder
+import com.jhendefr.pixelupia.domain.model.VaultAuthMethod
+import com.jhendefr.pixelupia.domain.model.VaultConfig
 import com.jhendefr.pixelupia.domain.usecase.SmartCollectionItem
+import com.jhendefr.pixelupia.ui.vault.VaultAuthDialogMode
 
 enum class GalleryTab {
     PHOTOS,
@@ -51,6 +59,32 @@ data class GalleryUiState(
     val gridColumnCount: Int = 3,
     val isDynamicDateLayoutEnabled: Boolean = true,
     val showCreateFromSelectionSheet: Boolean = false,
+    // Organizacion y gestion avanzada de la pantalla de Albumes
+    val albumOrganization: AlbumOrganizationState = AlbumOrganizationState(),
+    val organizedAlbumItems: List<AlbumDisplayItem> = emptyList(),
+    val hiddenAlbums: List<Album> = emptyList(),
+    val screenshotSubAlbumsOrg: ScreenshotSubAlbumsOrganizationState = ScreenshotSubAlbumsOrganizationState(),
+    val screenshotSubAlbums: List<ScreenshotSubAlbum> = emptyList(),
+    val hiddenScreenshotSubAlbums: List<ScreenshotSubAlbum> = emptyList(),
+    val allScreenshots: List<Photo> = emptyList(),
+    val selectedAlbumNames: Set<String> = emptySet(),
+    val selectedAlbumGroupId: String? = null,
+    val openAlbumGroupId: String? = null,
+    val showCreateAlbumDialog: Boolean = false,
+    val showHiddenAlbumsSheet: Boolean = false,
+    val pickCoverForAlbumName: String? = null,
+    val showGroupAlbumsDialog: Boolean = false,
+    val showRenameAlbumDialog: Boolean = false,
+    val renameGroupId: String? = null,
+    val showAlbumDeleteConfirm: Boolean = false,
+    val showAlbumMovePicker: Boolean = false,
+    val showAlbumCopyPicker: Boolean = false,
+    // Carpeta Privada (Espacio Seguro)
+    val vaultConfig: VaultConfig = VaultConfig(),
+    val showVaultAuthDialog: Boolean = false,
+    val vaultAuthDialogMode: VaultAuthDialogMode = VaultAuthDialogMode.UNLOCK,
+    val showVaultAllFilesPermissionDialog: Boolean = false,
+    val openPrivateVaultNonce: Int = 0,
     val errorMessage: String? = null,
     val userMessage: String? = null,
     val selectedPhotoIds: Set<Long> = emptySet(),
@@ -76,8 +110,23 @@ data class GalleryUiState(
     val canUndoLastSearchBan: Boolean = false
 ) {
     val isSelectionMode: Boolean get() = selectedPhotoIds.isNotEmpty()
+    val isAlbumSelectionMode: Boolean get() = selectedAlbumNames.isNotEmpty() || selectedAlbumGroupId != null
+    val isAnySelectionMode: Boolean get() = isSelectionMode || isAlbumSelectionMode
     val selectedPhotos: List<Photo> get() = photos.filter { selectedPhotoIds.contains(it.id) }
+    val selectedAlbumsPhotos: List<Photo>
+        get() = if (selectedAlbumNames.isEmpty()) emptyList() else photos.filter { it.folderName in selectedAlbumNames }
     val existingFolderNames: List<String> get() = albums.map { it.name }.distinct()
+    /** Conteo real de favoritos existentes en la galeria (nunca cuenta IDs eliminados u ocultos). */
+    val activeFavoriteCount: Int get() = photos.count { it.id in favoritePhotoIds }
+    val totalScreenshotCount: Int get() = allScreenshots.size
+    val selectedGroupItem: AlbumDisplayItem.GroupItem?
+        get() = selectedAlbumGroupId?.let { id ->
+            organizedAlbumItems.filterIsInstance<AlbumDisplayItem.GroupItem>().firstOrNull { it.group.id == id }
+        }
+    val openGroupItem: AlbumDisplayItem.GroupItem?
+        get() = openAlbumGroupId?.let { id ->
+            organizedAlbumItems.filterIsInstance<AlbumDisplayItem.GroupItem>().firstOrNull { it.group.id == id }
+        }
 }
 
 sealed interface GalleryEvent {
@@ -114,7 +163,66 @@ sealed interface GalleryEvent {
     object ClearSelection : GalleryEvent
     object Refresh : GalleryEvent
 
-    // Gestion de Colecciones y Ocultos
+    // Gestion de la Pantalla de Albumes
+    object ToggleAlbumViewMode : GalleryEvent
+    data class ChangeAlbumSortOrder(val order: AlbumSortOrder) : GalleryEvent
+    data class ToggleAlbumSelection(val albumName: String) : GalleryEvent
+    data class SelectAlbumGroup(val groupId: String?) : GalleryEvent
+    object SelectAllAlbums : GalleryEvent
+    object ClearAlbumSelection : GalleryEvent
+    data class OpenAlbumGroupDetail(val groupId: String?) : GalleryEvent
+    data class ToggleCreateAlbumDialog(val show: Boolean) : GalleryEvent
+    data class CreateAlbumWithPhotos(
+        val albumName: String,
+        val photos: List<Photo>,
+        val moveInsteadOfCopy: Boolean
+    ) : GalleryEvent
+    data class ToggleHiddenAlbumsSheet(val show: Boolean) : GalleryEvent
+    object HideSelectedAlbums : GalleryEvent
+    data class UnhideAlbum(val albumName: String) : GalleryEvent
+    data class OpenPickAlbumCover(val albumName: String?) : GalleryEvent
+    data class SetAlbumCustomCover(val albumName: String, val coverUriString: String?) : GalleryEvent
+    data class ToggleGroupAlbumsDialog(val show: Boolean) : GalleryEvent
+    data class ConfirmGroupSelectedAlbums(val groupName: String) : GalleryEvent
+    object OpenRenameSelectedAlbumOrGroup : GalleryEvent
+    data class OpenRenameGroup(val groupId: String) : GalleryEvent
+    data class ConfirmRenameAlbum(val newName: String) : GalleryEvent
+    data class ConfirmRenameGroup(val groupId: String, val newName: String) : GalleryEvent
+    object DismissRenameAlbumDialogs : GalleryEvent
+    object TogglePinSelectedAlbumsOrGroup : GalleryEvent
+    data class TogglePinGroup(val groupId: String) : GalleryEvent
+    data class RemoveAlbumFromGroup(val groupId: String, val albumName: String) : GalleryEvent
+    data class DissolveAlbumGroup(val groupId: String) : GalleryEvent
+    object RequestDeleteSelectedAlbums : GalleryEvent
+    object ConfirmDeleteSelectedAlbums : GalleryEvent
+    object DismissAlbumDeleteDialog : GalleryEvent
+    object RequestMoveSelectedAlbums : GalleryEvent
+    data class ConfirmMoveSelectedAlbums(val targetFolder: String) : GalleryEvent
+    object DismissAlbumMoveDialog : GalleryEvent
+    object RequestCopySelectedAlbums : GalleryEvent
+    data class ConfirmCopySelectedAlbums(val targetFolder: String) : GalleryEvent
+    object DismissAlbumCopyDialog : GalleryEvent
+
+    // Sub-albumes de Capturas de pantalla
+    object CycleScreenshotSubAlbumsViewMode : GalleryEvent
+    data class ChangeScreenshotSubAlbumsSortOrder(val order: AlbumSortOrder) : GalleryEvent
+    data class TogglePinScreenshotSubAlbums(val appKeys: Set<String>, val pin: Boolean) : GalleryEvent
+    data class HideScreenshotSubAlbums(val appKeys: Set<String>) : GalleryEvent
+    data class UnhideScreenshotSubAlbum(val appKey: String) : GalleryEvent
+    data class RenameScreenshotSubAlbum(val canonicalAppKey: String, val newDisplayName: String) : GalleryEvent
+
+    // Carpeta Privada (Espacio Seguro)
+    object RequestOpenPrivateVault : GalleryEvent
+    object RequestMoveSelectedPhotosToVault : GalleryEvent
+    object RequestMoveSelectedAlbumsToVault : GalleryEvent
+    data class OnVaultConfigured(val method: VaultAuthMethod, val secret: String, val biometric: Boolean) : GalleryEvent
+    object OnVaultAuthenticated : GalleryEvent
+    object ConsumeOpenPrivateVault : GalleryEvent
+    object DismissVaultAuthDialog : GalleryEvent
+    data class OnVaultAllFilesPermissionResult(val granted: Boolean) : GalleryEvent
+    data class DismissVaultAllFilesPermissionDialog(val keepPendingAction: Boolean = false) : GalleryEvent
+
+    // Gestion de Colecciones y Ocultos (IA)
     data class HideCollection(val collectionId: String) : GalleryEvent
     data class UnhideCollection(val collectionId: String) : GalleryEvent
     data class ToggleHiddenCollectionsDialog(val show: Boolean) : GalleryEvent
@@ -127,11 +235,11 @@ sealed interface GalleryEvent {
     data class ToggleFolderIndexing(val folderName: String) : GalleryEvent
     object ToggleShowIndexedCount : GalleryEvent
 
-    // Indexar y Desindexar por Imagen Individual
+    // Indexar y Desindexar Individualmente
     data class UnindexPhoto(val photoId: Long) : GalleryEvent
     data class IndexPhoto(val photo: Photo) : GalleryEvent
 
-    // Acciones por lote
+    // Acciones por lote (Fotos)
     object RequestDeleteSelected : GalleryEvent
     object ConfirmDeleteSelected : GalleryEvent
     object DismissDeleteDialog : GalleryEvent

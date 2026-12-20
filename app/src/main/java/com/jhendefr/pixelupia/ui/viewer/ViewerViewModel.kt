@@ -3,6 +3,8 @@ package com.jhendefr.pixelupia.ui.viewer
 import android.content.IntentSender
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.jhendefr.pixelupia.data.media.ScreenshotMetadataExtractor
+import com.jhendefr.pixelupia.domain.classifier.ScreenshotSourceClassifier
 import com.jhendefr.pixelupia.domain.model.EditorSaveResult
 import com.jhendefr.pixelupia.domain.model.MediaOperationResult
 import com.jhendefr.pixelupia.domain.model.Photo
@@ -12,6 +14,11 @@ import com.jhendefr.pixelupia.domain.model.SuperResolutionOutput
 import com.jhendefr.pixelupia.domain.model.SuperResolutionPlan
 import com.jhendefr.pixelupia.domain.model.SuperResolutionProgress
 import com.jhendefr.pixelupia.domain.model.SuperResolutionStrategy
+import com.jhendefr.pixelupia.domain.model.VaultAuthMethod
+import com.jhendefr.pixelupia.domain.model.VaultConfig
+import com.jhendefr.pixelupia.domain.model.VaultMoveResult
+import com.jhendefr.pixelupia.domain.repository.PrivateVaultRepository
+import com.jhendefr.pixelupia.ui.gallery.AlbumDetailViewModel
 import com.jhendefr.pixelupia.domain.usecase.CopyPhotosUseCase
 import com.jhendefr.pixelupia.domain.usecase.DeletePhotosUseCase
 import com.jhendefr.pixelupia.domain.usecase.GetAlbumsUseCase
@@ -27,7 +34,9 @@ import com.jhendefr.pixelupia.domain.usecase.SearchSmartPhotosUseCase
 import com.jhendefr.pixelupia.domain.usecase.ToggleFavoriteUseCase
 import com.jhendefr.pixelupia.ui.editor.EditorTool
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -64,7 +73,10 @@ data class ViewerUiState(
     val isEditorOpen: Boolean = false,
     val editorInitialTool: EditorTool = EditorTool.ADJUSTMENTS,
     val editorInitialEnhancedOutput: SuperResolutionOutput? = null,
-    val imageReloadVersion: Int = 0
+    val imageReloadVersion: Int = 0,
+    val showVaultSetupDialog: Boolean = false,
+    val showVaultAllFilesPermissionDialog: Boolean = false,
+    val vaultConfig: VaultConfig = VaultConfig()
 )
 
 sealed interface ViewerEvent {
@@ -99,6 +111,11 @@ sealed interface ViewerEvent {
     data class RequestCopy(val photo: Photo) : ViewerEvent
     data class ConfirmCopy(val targetFolder: String) : ViewerEvent
     object DismissCopyDialog : ViewerEvent
+    data class RequestMoveToVault(val photo: Photo) : ViewerEvent
+    data class ConfigureVaultAndMove(val method: VaultAuthMethod, val secret: String, val biometric: Boolean) : ViewerEvent
+    object DismissVaultSetupDialog : ViewerEvent
+    data class OnVaultAllFilesPermissionResult(val granted: Boolean) : ViewerEvent
+    data class DismissVaultAllFilesPermissionDialog(val keepPendingAction: Boolean = false) : ViewerEvent
     object OnIntentSenderCompleted : ViewerEvent
     object OnIntentSenderDismissed : ViewerEvent
     object ClearUserMessage : ViewerEvent
@@ -120,21 +137,37 @@ class ViewerViewModel(
     private val getFavoritePhotosUseCase: GetFavoritePhotosUseCase? = null,
     private val getSmartCollectionsUseCase: GetSmartCollectionsUseCase? = null,
     private val searchSmartPhotosUseCase: SearchSmartPhotosUseCase? = null,
-    private val getPhotosForClusterUseCase: GetPhotosForClusterUseCase? = null
+    private val getPhotosForClusterUseCase: GetPhotosForClusterUseCase? = null,
+    private val screenshotMetadataExtractor: ScreenshotMetadataExtractor? = null,
+    private val privateVaultRepository: PrivateVaultRepository? = null
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(ViewerUiState())
+    private val _uiState = MutableStateFlow(
+        ViewerUiState(vaultConfig = privateVaultRepository?.config?.value ?: VaultConfig())
+    )
     val uiState: StateFlow<ViewerUiState> = _uiState.asStateFlow()
 
     private var loadPhotosJob: Job? = null
     private var detailsJob: Job? = null
     private var srJob: Job? = null
     private var currentActivePhotoId: Long = initialPhotoId
+    private var pendingVaultStagedIds: List<String> = emptyList()
 
     init {
         loadPhotos()
         loadAlbums()
         observeFavorites()
+        privateVaultRepository?.let { repo ->
+            viewModelScope.launch {
+                repo.config.collect { cfg ->
+                    _uiState.update { it.copy(vaultConfig = cfg) }
+                }
+            }
+        }
+    }
+
+    fun verifyVaultSecret(secret: String): Boolean {
+        return privateVaultRepository?.verifySecret(secret) ?: false
     }
 
     private fun observeFavorites() {
@@ -340,7 +373,7 @@ class ViewerViewModel(
                 viewModelScope.launch {
                     when (val result = deletePhotosUseCase(photo)) {
                         is MediaOperationResult.Success -> {
-                            _uiState.update { it.copy(isPhotoDeleted = true, userMessage = "Foto eliminada") }
+                            handlePhotoRemoved(photo.id, "Foto eliminada")
                         }
                         is MediaOperationResult.RequiresIntentSender -> {
                             _uiState.update {
@@ -351,7 +384,7 @@ class ViewerViewModel(
                             }
                         }
                         is MediaOperationResult.Failure -> {
-                            _uiState.update { it.copy(userMessage = result.message) }
+                            _uiState.update { it.copy(photoPendingAction = null, userMessage = result.message) }
                         }
                     }
                 }
@@ -371,8 +404,19 @@ class ViewerViewModel(
                 viewModelScope.launch {
                     when (val result = movePhotosUseCase(photo, event.targetFolder)) {
                         is MediaOperationResult.Success -> {
-                            _uiState.update { it.copy(userMessage = "Foto movida a ${event.targetFolder}") }
-                            loadPhotos(preserveActivePhotoId = currentActivePhotoId)
+                            val leftCurrentAlbum = !albumName.isNullOrEmpty() &&
+                                !event.targetFolder.equals(albumName, ignoreCase = true)
+                            if (leftCurrentAlbum) {
+                                handlePhotoRemoved(photo.id, "Foto movida a ${event.targetFolder}")
+                            } else {
+                                _uiState.update {
+                                    it.copy(
+                                        photoPendingAction = null,
+                                        userMessage = "Foto movida a ${event.targetFolder}"
+                                    )
+                                }
+                                loadPhotos(preserveActivePhotoId = currentActivePhotoId)
+                            }
                         }
                         is MediaOperationResult.RequiresIntentSender -> {
                             _uiState.update {
@@ -383,7 +427,7 @@ class ViewerViewModel(
                             }
                         }
                         is MediaOperationResult.Failure -> {
-                            _uiState.update { it.copy(userMessage = result.message) }
+                            _uiState.update { it.copy(photoPendingAction = null, userMessage = result.message) }
                         }
                     }
                 }
@@ -416,22 +460,80 @@ class ViewerViewModel(
                 }
             }
 
+            is ViewerEvent.RequestMoveToVault -> {
+                val repo = privateVaultRepository ?: return
+                if (!repo.config.value.isConfigured) {
+                    _uiState.update {
+                        it.copy(
+                            photoPendingAction = event.photo,
+                            showVaultSetupDialog = true
+                        )
+                    }
+                } else {
+                    moveSinglePhotoToVaultNow(event.photo)
+                }
+            }
+
+            is ViewerEvent.ConfigureVaultAndMove -> {
+                privateVaultRepository?.configureAuth(event.method, event.secret, event.biometric)
+                val target = _uiState.value.photoPendingAction
+                _uiState.update { it.copy(showVaultSetupDialog = false) }
+                if (target != null) {
+                    moveSinglePhotoToVaultNow(target)
+                }
+            }
+
+            ViewerEvent.DismissVaultSetupDialog -> {
+                _uiState.update { it.copy(showVaultSetupDialog = false, photoPendingAction = null) }
+            }
+
+            is ViewerEvent.OnVaultAllFilesPermissionResult -> {
+                val target = _uiState.value.photoPendingAction
+                _uiState.update { it.copy(showVaultAllFilesPermissionDialog = false) }
+                if (event.granted && target != null) {
+                    moveSinglePhotoToVaultNow(target)
+                }
+            }
+
+            is ViewerEvent.DismissVaultAllFilesPermissionDialog -> {
+                _uiState.update {
+                    it.copy(
+                        showVaultAllFilesPermissionDialog = false,
+                        photoPendingAction = if (event.keepPendingAction) it.photoPendingAction else null
+                    )
+                }
+            }
+
             ViewerEvent.OnIntentSenderCompleted -> {
                 val wasDelete = _uiState.value.isDeletePendingApproval
+                val wasVaultMove = pendingVaultStagedIds.isNotEmpty()
+                val removedId = _uiState.value.photoPendingAction?.id ?: currentActivePhotoId
+                pendingVaultStagedIds = emptyList()
                 _uiState.update {
                     it.copy(
                         pendingIntentSender = null,
-                        isDeletePendingApproval = false,
-                        isPhotoDeleted = wasDelete,
-                        userMessage = "Operación completada"
+                        isDeletePendingApproval = false
                     )
                 }
-                if (!wasDelete) {
+                if (wasDelete || wasVaultMove) {
+                    handlePhotoRemoved(
+                        removedPhotoId = removedId,
+                        message = if (wasVaultMove) "Imagen movida a Carpeta privada" else "Foto eliminada"
+                    )
+                } else {
+                    _uiState.update { it.copy(photoPendingAction = null, userMessage = "Operación completada") }
                     loadPhotos(preserveActivePhotoId = currentActivePhotoId)
                 }
             }
 
             ViewerEvent.OnIntentSenderDismissed -> {
+                val toRollback = pendingVaultStagedIds
+                pendingVaultStagedIds = emptyList()
+                if (toRollback.isNotEmpty()) {
+                    viewModelScope.launch {
+                        privateVaultRepository?.rollbackStagedMove(toRollback)
+                    }
+                }
                 _uiState.update {
                     it.copy(pendingIntentSender = null, isDeletePendingApproval = false)
                 }
@@ -475,6 +577,22 @@ class ViewerViewModel(
                         getFavoritePhotosUseCase?.invoke()?.collect { favPhotos ->
                             updateDisplayPhotos(favPhotos, preserveActivePhotoId)
                         } ?: getPhotosUseCase().collect { updateDisplayPhotos(it, preserveActivePhotoId) }
+                    }
+                    collectionId.startsWith(AlbumDetailViewModel.SCREENSHOT_APP_COLLECTION_PREFIX) -> {
+                        val targetApp = collectionId.removePrefix(AlbumDetailViewModel.SCREENSHOT_APP_COLLECTION_PREFIX)
+                        getPhotosUseCase().collect { allPhotos ->
+                            val filtered = withContext(Dispatchers.IO) {
+                                val screenshots = allPhotos.filter { ScreenshotSourceClassifier.isScreenshot(it) }
+                                if (screenshotMetadataExtractor != null) {
+                                    screenshots.filter { screenshotMetadataExtractor.resolveSourceApp(it) == targetApp }
+                                } else {
+                                    screenshots.filter {
+                                        (it.sourceApp ?: ScreenshotSourceClassifier.FALLBACK_OTHER_SCREENSHOTS) == targetApp
+                                    }
+                                }
+                            }
+                            updateDisplayPhotos(filtered, preserveActivePhotoId)
+                        }
                     }
                     collectionId.startsWith("folder_") -> {
                         val folder = collectionId.removePrefix("folder_")
@@ -531,6 +649,72 @@ class ViewerViewModel(
                 initialIndex = index,
                 isLoading = false
             )
+        }
+    }
+
+    private fun handlePhotoRemoved(removedPhotoId: Long, message: String) {
+        val currentList = _uiState.value.photos
+        val removedIndex = currentList.indexOfFirst { it.id == removedPhotoId }
+        val remaining = currentList.filterNot { it.id == removedPhotoId }
+        if (remaining.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    photos = emptyList(),
+                    photoPendingAction = null,
+                    currentPhotoDetails = null,
+                    isPhotoDeleted = true,
+                    userMessage = message
+                )
+            }
+        } else {
+            val nextIndex = if (removedIndex >= 0) {
+                removedIndex.coerceAtMost(remaining.lastIndex)
+            } else {
+                _uiState.value.initialIndex.coerceAtMost(remaining.lastIndex)
+            }
+            val nextPhoto = remaining[nextIndex]
+            currentActivePhotoId = nextPhoto.id
+            _uiState.update {
+                it.copy(
+                    photos = remaining,
+                    initialIndex = nextIndex,
+                    photoPendingAction = null,
+                    currentPhotoDetails = null,
+                    isPhotoDeleted = false,
+                    userMessage = message
+                )
+            }
+        }
+    }
+
+    private fun moveSinglePhotoToVaultNow(photo: Photo) {
+        val repo = privateVaultRepository ?: return
+        viewModelScope.launch {
+            when (val res = repo.movePhotosToVault(listOf(photo))) {
+                is VaultMoveResult.Success -> {
+                    handlePhotoRemoved(photo.id, "Imagen movida a Carpeta privada")
+                }
+                is VaultMoveResult.RequiresAllFilesAccess -> {
+                    _uiState.update {
+                        it.copy(
+                            photoPendingAction = photo,
+                            showVaultAllFilesPermissionDialog = true
+                        )
+                    }
+                }
+                is VaultMoveResult.RequiresDeleteConfirmation -> {
+                    pendingVaultStagedIds = res.stagedVaultIds
+                    _uiState.update {
+                        it.copy(
+                            pendingIntentSender = res.intentSender,
+                            isDeletePendingApproval = true
+                        )
+                    }
+                }
+                is VaultMoveResult.Failure -> {
+                    _uiState.update { it.copy(userMessage = res.message) }
+                }
+            }
         }
     }
 
